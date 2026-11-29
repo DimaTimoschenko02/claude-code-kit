@@ -1,0 +1,23 @@
+{
+  "name": "agent-signals",
+  "version": "0.1.0",
+  "author": {
+    "name": "Dima Timoschenko"
+  },
+  "description": "Catches how each call of a named agent ended: after a main reply, code finds the calls in the transcript, keeps an outcome window (result plus the next two turns, or up to the owner's next message), and one Sonnet call per run writes one entry per call into the agent's journal (/agent-signals)",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "agentsDir": {
+      "type": "string",
+      "title": "Agents memory folder",
+      "description": "Where each agent's memory lives: `<agentsDir>/<agent>.md` (the folder note) and `<agentsDir>/<agent>/<agent>-journal.md`. `~/` is the home folder. Empty: the mod writes nothing.",
+      "default": ""
+    },
+    "firstRunTurns": {
+      "type": "number",
+      "title": "Turns a first run looks back",
+      "description": "A session's first run (no cursor yet) reads its newest this many turns, not the whole history. 1 by default; a larger number backfills recent calls once.",
+      "default": 1
+    }
+  }
+}
