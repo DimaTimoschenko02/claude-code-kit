@@ -65,7 +65,7 @@ const key = (p: string) => p.replace(/\\/g, '/').replace(/^(?:.*\/)?[A-Za-z]:(?=
 function world(
   on: On,
   files: Record<string, string> = BASE_FILES,
-  opts: { rootFails?: boolean; writeFails?: boolean; env?: Record<string, string> } = {},
+  opts: { rootFails?: boolean; writeFails?: boolean; env?: Record<string, string>; launchFails?: boolean } = {},
 ): World {
   const w: World = { files: new Map(Object.entries(files)), calls: [], reads: [] }
   mock.env(on, { HOME, ...opts.env })
@@ -94,6 +94,8 @@ function world(
   on('prompt.compose', () => ({ sections: [{ id: 'intro', text: 'base prompt', scope: 'shared' as const }] }))
   on('tool.call', (_$, e) => {
     w.calls.push({ ...e })
+    // A settings PreToolUse deny reaches a mod's next(e) as an errored result, not as { deny }.
+    if (opts.launchFails) return { result: 'Permission denied by settings', isError: true, text: 'Permission denied by settings' } as never
     return { result: 'ok', context: ['from below'] } as never
   })
   return w
@@ -175,13 +177,14 @@ test('/agent-routes prints the section as the model gets it and the decisions of
   await start($)
   await agent($, { subagent_type: 'karts-coder', description: 'step 3' })
   await agent($, { subagent_type: 'general-purpose', description: 'sweep logs' })
-  await agent($, { subagent_type: 'general-purpose', description: 'sweep logs' })
+  await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'sweep logs' })
   const out = (await run($)).text ?? ''
   const section = (await $.prompt.compose(COMPOSE)).sections.find(s => s.id === 'agent-routes:rules')!.text
   expect(out).toContain(section)
   expect(out).toContain(`${PROJ}/.claude/agent-routes.json`)
   expect(out).toContain('- sol-route (deny): 1')
-  expect(out).toContain('- catch-all (deny): 1')
+  expect(out).toContain('- catch-all (hint): 1')
+  expect(out).not.toContain('catch-all (deny)')
   expect(out).toContain('- model-inherit (deny): 1')
 })
 
@@ -217,49 +220,86 @@ test('sol-route needs the routes file: without it a typed agent runs', async ($,
 
 // ---- check 2: catch-all ----
 
-test('a general-purpose call is denied once with the typed agents listed; the same call repeated with sonnet runs', async ($, on) => {
+test('a general-purpose call runs with the typed agents and the model rule attached; the hint comes once a session', async ($, on) => {
   const w = world(on)
   await start($)
-  const first = await agent($, { subagent_type: 'general-purpose', description: 'find the bug' })
-  const lines = (first.deny ?? '').split('\n')
-  expect(lines[0]).toContain('`general-purpose` — последний вариант')
+  const first = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'find the bug' })
+  expect(first.deny).toBe(undefined)
+  expect(w.calls.map(c => [c.subagent_type, c.model])).toEqual([['general-purpose', 'sonnet']])
+  expect(first.context).toContain('from below')
+  const hint = notes(first)
+  expect(hint.length).toBe(1)
+  const lines = hint[0]!.split('\n')
+  expect(lines[0]).toContain('`general-purpose` запущен; он — последний вариант')
   expect(lines).toContain('- karts-coder — Writes code from a numeric spec.')
   expect(lines).toContain('- checker — Checks a spec against the code.')
   expect(lines).toContain('- global-reader — Reads things cheaply.')
   expect(lines.some(l => l.includes('Shadowed'))).toBe(false)
-  expect(w.calls.length).toBe(0)
+  expect(lines[lines.length - 1]).toContain('`model` в вызове не пиши')
+  expect(lines[lines.length - 1]).toContain('`model: "sonnet"`')
+  expect(journal(w).map(l => [l.check, l.action])).toEqual([['catch-all', 'hint']])
 
-  expect(lines[lines.length - 1]).toContain('укажи `model: "sonnet"`')
-  const again = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'find the bug' })
-  expect(again.deny).toBe(undefined)
-  expect(w.calls[0]?.model).toBe('sonnet')
-  expect(notes(again)).toEqual([])
+  const later = await agent($, { subagent_type: 'claude', model: 'haiku', description: 'another sweep' })
+  expect(later.deny).toBe(undefined)
+  expect(notes(later)).toEqual([])
+  expect(w.calls.length).toBe(2)
+})
+
+test('a catch-all call the model check refuses spends no hint: the retry that runs gets it', async ($, on) => {
+  const w = world(on)
+  const denied = await agent($, { subagent_type: 'general-purpose', description: 'find the bug' })
+  expect(denied.deny).toContain('унаследовал бы модель родительской сессии')
+  expect(denied.deny).not.toContain('последний вариант')
+  const retry = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'find the bug' })
+  expect(retry.deny).toBe(undefined)
+  expect(notes(retry)[0]).toContain('последний вариант')
+  expect(w.calls.length).toBe(1)
 })
 
 test('no subagent_type and `claude` are catch-all; Explore, Plan and plugin agents are not', async ($, on) => {
+  const hinted = async (input: Parameters<typeof agent>[1]) => {
+    const r = await agent($, input)
+    expect(r.deny).toBe(undefined)
+    return notes(r).length > 0
+  }
   world(on)
-  expect((await agent($, { description: 'a' })).deny).toBeDefined()
-  expect((await agent($, { subagent_type: 'claude', description: 'b' })).deny).toBeDefined()
-  expect((await agent($, { subagent_type: 'Explore', model: 'sonnet', description: 'c' })).deny).toBe(undefined)
-  expect((await agent($, { subagent_type: 'Plan', model: 'sonnet', description: 'd' })).deny).toBe(undefined)
-  expect((await agent($, { subagent_type: 'feature-dev:code-reviewer', description: 'e' })).deny).toBe(undefined)
-  expect((await agent($, { subagent_type: 'statusline-setup', description: 'f' })).deny).toBe(undefined)
+  expect(await hinted({ subagent_type: 'Explore', model: 'sonnet', description: 'c' })).toBe(false)
+  expect(await hinted({ subagent_type: 'Plan', model: 'sonnet', description: 'd' })).toBe(false)
+  expect(await hinted({ subagent_type: 'feature-dev:code-reviewer', description: 'e' })).toBe(false)
+  expect(await hinted({ subagent_type: 'statusline-setup', description: 'f' })).toBe(false)
+  expect(await hinted({ model: 'sonnet', description: 'a' })).toBe(true)
 })
 
-test('a parallel batch: each distinct description is denied once, a duplicate in the batch runs', async ($, on) => {
+test('`claude` gets the hint under its own name', async ($, on) => {
+  world(on)
+  const r = await agent($, { subagent_type: 'claude', model: 'sonnet', description: 'b' })
+  expect(notes(r)[0]).toContain('`claude` запущен')
+})
+
+test('a parallel batch of catch-all calls: all run, one carries the hint', async ($, on) => {
   const w = world(on)
   const results = await Promise.all([
     agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'sweep A' }),
     agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'sweep B' }),
     agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'sweep A' }),
   ])
-  expect(results.filter(r => r.deny !== undefined).length).toBe(2)
-  expect(w.calls.length).toBe(1)
+  expect(results.filter(r => r.deny !== undefined).length).toBe(0)
+  expect(results.filter(r => notes(r).length > 0).length).toBe(1)
+  expect(w.calls.length).toBe(3)
 })
 
-test('no typed agents anywhere: a general-purpose call is not denied', async ($, on) => {
+test('a launch that failed below gets no hint: it says the agent was started', async ($, on) => {
+  world(on, BASE_FILES, { launchFails: true })
+  const r = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'x' })
+  expect(r.isError).toBe(true)
+  expect(notes(r)).toEqual([])
+})
+
+test('no typed agents anywhere: a general-purpose call runs with no hint', async ($, on) => {
   const w = world(on, {})
-  expect((await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'x' })).deny).toBe(undefined)
+  const r = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'x' })
+  expect(r.deny).toBe(undefined)
+  expect(notes(r)).toEqual([])
   expect(w.calls[0]?.model).toBe('sonnet')
 })
 

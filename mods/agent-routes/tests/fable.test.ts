@@ -178,7 +178,7 @@ test('Monitor, PowerShell and a cloud routine are shell doors too', async ($, on
   const w = world(on)
   expect((await $.tool.call({ tool: 'Monitor', description: 'd', timeout_ms: 1000, command: 'claude -p --model fable x' })).deny).toContain('Fable')
   expect((await $.tool.call({ tool: 'Monitor', description: 'd', timeout_ms: 1000, command: 'tail -f log | grep fable' })).deny).toBeUndefined()
-  expect((await $.tool.call({ tool: 'PowerShell', command: '& claude --model claude-fable-5-2 -p x' })).deny).toContain('Fable')
+  expect((await $.tool.call({ tool: 'PowerShell', command: '& claude --model claude-fable-5-2 -p x' } as never)).deny).toContain('Fable')
   expect((await $.tool.call({ tool: 'RemoteTrigger', action: 'create', body: { model: 'claude-fable-5-2', prompt: 'x' } })).deny).toContain('Fable')
   expect((await $.tool.call({ tool: 'RemoteTrigger', action: 'create', body: { model: 'claude-opus-5-5', prompt: 'about fable' } })).deny).toBeUndefined()
   expect(journal(w).map(j => j.check)).toEqual(['fable-session', 'fable-session', 'fable-session'])

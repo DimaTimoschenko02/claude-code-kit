@@ -22,7 +22,7 @@ import {
 
 const DAY_MS = 24 * 60 * 60 * 1000
 
-// Per process (one session). A reload starts these over: at most one catch-all call is denied a second time.
+// Per process (one session). A reload starts these over: the catch-all hint comes at most once more.
 const seenCatchAll = new Set<string>()
 const loggedErrors = new Set<string>()
 let journalQueue: Promise<void> = Promise.resolve()
@@ -319,6 +319,12 @@ export const register: Register = on => {
     const d = await agentDecision($, e)
     if (d.kind === 'pass') return next(e)
     await record($, d.check, e.subagent_type ?? null, d.kind, e.description ?? '')
+    if (d.kind === 'hint') {
+      // A refusal the same call passes on retry stops nothing and costs a turn: the call runs, the advice rides
+      // with its launch result, before the model's next call.
+      const r = await next(e)
+      return r.deny === undefined && !r.isError ? { ...r, context: [...(r.context ?? []), d.text] } : r
+    }
     // Deny with the fix, never rewrite the call: auto mode reviews the call as sent, so a changed input gets no
     // verdict and fails anyway, and the rewrite loses fields the event does not carry (run_in_background).
     return { deny: d.reason }
@@ -327,8 +333,13 @@ export const register: Register = on => {
   // Hot path: every Bash call. `launchesCodexExec` returns at once when the text has no `codex`; only a real launch
   // reads the routes file and the Codex catalog.
   // Sessions on Fable are the owner's alone, whichever shell tool would start one.
-  on('tool.call', { tool: 'PowerShell' }, async ($, e, next) => (await guardShell($, 'PowerShell', e.command)) ?? next(e))
-    .catch(($, e, next) => next(e))
+  // PowerShell exists only in Windows builds, and a build without it refuses the name as a matcher (tsc): matched by
+  // hand, one string compare on every call.
+  on('tool.call', async ($, e, next) => {
+    if (String(e.tool) !== 'PowerShell') return next(e)
+    const command = (e as { command?: unknown }).command
+    return (await guardShell($, 'PowerShell', typeof command === 'string' ? command : undefined)) ?? next(e)
+  }).catch(($, e, next) => next(e))
   on('tool.call', { tool: 'Monitor' }, async ($, e, next) => (await guardShell($, 'Monitor', e.command)) ?? next(e))
     .catch(($, e, next) => next(e))
   // A cloud routine is a session too: its body naming a Fable model is refused the same way.

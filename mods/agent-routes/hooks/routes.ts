@@ -43,7 +43,8 @@ const ESCALATE = /\bescalate:/i
 
 export const GENERAL_RULES = [
   '- Модель Claude-агента — из его frontmatter, в вызове не пиши; поднять — `escalate: <почему>` в description.',
-  '- Встроенные (`general-purpose`, `Explore`, `Plan`, `claude`) и агенты без `model:` во frontmatter — с `model: "sonnet"` в вызове, Opus — с `escalate:`; есть типизированный агент под задачу — зови его.',
+  '- Встроенные (`general-purpose`, `Explore`, `Plan`, `claude`) и агенты без `model:` во frontmatter — с `model: "sonnet"` в вызове (лёгкий поиск — `"haiku"`), Opus — с `escalate:`.',
+  '- `general-purpose` и `claude` — последний вариант: сначала типизированный агент из списка инструмента Agent, чьё описание подходит под работу.',
   '- Codex — всегда `-s danger-full-access`.',
 ]
 
@@ -183,9 +184,14 @@ export type AgentCall = { subagent_type?: string; description?: string; prompt?:
 
 export type Check = 'sol-route' | 'catch-all' | 'model-typed' | 'model-builtin' | 'model-inherit' | 'subscription'
 
+/**
+ * `deny` refuses the call: it would do harm as sent (the parent's model, a stronger model than its own, work the
+ * project routes away from Claude). `hint` lets it run and adds `text` to its result for the next call to follow.
+ */
 export type Decision =
   | { kind: 'pass' }
   | { kind: 'deny'; check: Check; reason: string }
+  | { kind: 'hint'; check: Check; text: string }
 
 const SOURCE = 'agent-routes (a mod the owner installed)'
 
@@ -202,13 +208,14 @@ function solReason(r: Route): string {
     .join(' ')
 }
 
-function catchAllReason(type: string, agents: AgentDef[]): string {
+/** The catch-all advice, read with the call's result: the call runs, the next one can pick a typed agent. */
+function catchAllHint(type: string, agents: AgentDef[]): string {
   const shown = agents.slice(0, AGENTS_MAX)
   return [
-    `${SOURCE}: \`${type || 'general-purpose'}\` — последний вариант. Под задачу может подойти типизированный агент:`,
+    `${SOURCE}: \`${type || 'general-purpose'}\` запущен; он — последний вариант. Следующая похожая работа — типизированному агенту, если описание подходит:`,
     ...shown.map(a => `- ${a.name} — ${a.description ? shortLine(a.description) : '(без описания)'}`),
     ...(agents.length > shown.length ? [`- …и ещё ${agents.length - shown.length}`] : []),
-    'Ни один не подходит — повтори тот же вызов (тот же description), второй раз пропущу.',
+    'Модель типизированного — из его frontmatter, `model` в вызове не пиши; встроенный — с `model: "sonnet"`, Opus — с `escalate: <почему>` в description.',
   ].join('\n')
 }
 
@@ -239,8 +246,9 @@ function inheritDenial(call: AgentCall, type: string, agents: AgentDef[]): Decis
 }
 
 /**
- * The checks on one Agent call, in order: Sol route, catch-all, model. `claim(key)` answers true the first time a
- * catch-all call (type + description) is seen in the session; it is asked only when a deny would follow.
+ * The checks on one Agent call, in order: Sol route, model, catch-all. Only the first two refuse; a catch-all call
+ * that passes them runs with the typed agents as a hint. `claim(key)` answers true the first time `key` is seen in
+ * the session, so the hint comes once a session; it is asked only when a hint would follow.
  */
 export function decideAgent(call: AgentCall, routes: Routes | null, agents: AgentDef[], claim: (key: string) => boolean, preferSol = true): Decision {
   const type = typeOf(call.subagent_type)
@@ -254,19 +262,21 @@ export function decideAgent(call: AgentCall, routes: Routes | null, agents: Agen
   }
 
   const want = family(call.model)
-  // A built-in above Sonnet is named in the catch-all denial too, so the retry it asks for is the one that runs.
   // A project agent of a built-in's name shadows it, as the engine resolves it: its frontmatter rules.
   const builtin = isBuiltin(type) && !agents.some(a => a.name === type)
-  const builtinHigh = builtin && (want === null || RANK[want] > RANK.sonnet)
-
-  if (isCatchAll(type) && agents.length > 0 && claim(`${type}\u0000${call.description ?? ''}`)) {
-    const reason = catchAllReason(type, agents)
-    return { kind: 'deny', check: 'catch-all', reason: builtinHigh ? `${reason} Повторяя, укажи \`model: "sonnet"\`.` : reason }
+  const model = modelDenial(call, type, agents, want, builtin, inherit)
+  if (model) return model
+  if (isCatchAll(type) && agents.length > 0 && claim('catch-all')) {
+    return { kind: 'hint', check: 'catch-all', text: catchAllHint(type, agents) }
   }
+  return { kind: 'pass' }
+}
 
+/** The model checks: the parent's model, a built-in above Sonnet, a typed agent above its frontmatter. */
+function modelDenial(call: AgentCall, type: string, agents: AgentDef[], want: Family | null, builtin: boolean, inherit: Decision | null): Decision | null {
   if (inherit) return inherit
   if (builtin) {
-    if (!builtinHigh) return { kind: 'pass' }
+    if (want !== null && RANK[want] <= RANK.sonnet) return null
     const was = want === null ? 'модель не указана, унаследовал бы родительскую' : `указан ${call.model}`
     return {
       kind: 'deny',
@@ -274,9 +284,9 @@ export function decideAgent(call: AgentCall, routes: Routes | null, agents: Agen
       reason: `${SOURCE}: \`${type || 'general-purpose'}\` — ${was}. Встроенные идут на Sonnet: повтори тот же вызов с \`model: "sonnet"\`; нужен Opus — с \`escalate: <почему>\` в description.`,
     }
   }
-  if (want === null || isForeign(type)) return { kind: 'pass' }
+  if (want === null || isForeign(type)) return null
   const own = agents.find(a => a.name === type)?.model ?? null
-  if (own === null || RANK[want] <= RANK[own]) return { kind: 'pass' }
+  if (own === null || RANK[want] <= RANK[own]) return null
   return {
     kind: 'deny',
     check: 'model-typed',

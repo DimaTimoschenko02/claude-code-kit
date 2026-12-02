@@ -137,6 +137,24 @@ test('no agent inherits the parent model: built-ins and frontmatter-less agents 
   expect(d('feature-dev:code-reviewer').kind).toBe('pass')
 })
 
+test('a catch-all call that passes the model checks is a hint, never a deny; claim gates it', () => {
+  const asked: string[] = []
+  const once = (k: string) => (asked.push(k), asked.length === 1)
+  for (const type of ['general-purpose', 'claude', undefined]) {
+    const call = { ...(type === undefined ? {} : { subagent_type: type }), description: 'sweep', model: 'sonnet' }
+    expect(['hint', 'pass']).toContain(decideAgent(call, null, AGENTS, once).kind)
+  }
+  expect(asked).toEqual(['catch-all', 'catch-all', 'catch-all'])
+  const first = decideAgent({ subagent_type: 'general-purpose', description: 'x', model: 'haiku' }, null, AGENTS, always)
+  expect(first.kind === 'hint' && first.check === 'catch-all' && first.text.includes('- checker — Checks a spec.')).toBe(true)
+  expect(decideAgent({ subagent_type: 'general-purpose', description: 'x', model: 'sonnet' }, null, [], always).kind).toBe('pass')
+  expect(decideAgent({ subagent_type: 'general-purpose', description: 'x', model: 'opus' }, null, AGENTS, always).kind).toBe('deny')
+})
+
+test('the prompt section says a catch-all is the last resort, without a project table too', () => {
+  expect(promptSection(null)).toContain('`general-purpose` и `claude` — последний вариант')
+})
+
 test('a typed agent named like a built-in follows its own frontmatter', () => {
   const own: AgentDef[] = [{ name: 'Plan', description: 'Project planner.', model: 'opus' }]
   expect(decideAgent({ subagent_type: 'Plan', description: 'p' }, null, own, () => false).kind).toBe('pass')
