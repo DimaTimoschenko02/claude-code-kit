@@ -13,18 +13,19 @@ const REGISTRY_FILES = 40
 
 const toSlash = (p: string) => p.replace(/\\/g, '/').replace(/\/+$/, '')
 
-/** This session's id and its claude.ai link: the engine's env first, then its session registry. */
+/**
+ * This session's id and its claude.ai link, from the engine's session registry. Not from
+ * `CLAUDE_CODE_BRIDGE_SESSION_ID`: a `claude -p` started from a Bash call inherits the launching session's value and
+ * would cite that session's link as its own.
+ */
 async function sessionRef($: EngineInterface): Promise<SessionRef | null> {
-  const [id, bridge, home, profile, configDir] = await Promise.all([
+  const [id, home, profile, configDir] = await Promise.all([
     $.session.id().catch(() => ''),
-    $.env.get('CLAUDE_CODE_BRIDGE_SESSION_ID').catch(() => undefined),
     $.env.get('HOME').catch(() => undefined),
     $.env.get('USERPROFILE').catch(() => undefined),
     $.env.get('CLAUDE_CONFIG_DIR').catch(() => undefined),
   ])
   if (id === '') return null
-  const url = bridgeUrl(bridge)
-  if (url !== null) return { id, url }
   const base = configDir || (home || profile ? `${toSlash(home || profile || '')}/.claude` : '')
   if (base === '') return { id, url: null }
   return { id, url: await registryUrl($, `${toSlash(base)}/sessions`, id).catch(() => null) }
@@ -50,15 +51,9 @@ async function registryUrl($: EngineInterface, dir: string, id: string): Promise
   return null
 }
 
-async function homeDir($: EngineInterface): Promise<string> {
-  const [home, profile] = await Promise.all([
-    $.env.get('HOME').catch(() => undefined),
-    $.env.get('USERPROFILE').catch(() => undefined),
-  ])
-  return toSlash(home || profile || '~')
-}
-
 export const register: Register = (on, options) => {
+  // Kept as configured (`~/…`): the model expands it, and a spelled-out home path can collide with an env value
+  // another mod hides as a secret (OLDPWD did, in a live run).
   const file = typeof options.claimsFile === 'string' ? options.claimsFile.trim() : ''
   const section =
     typeof options.formatSection === 'string' && options.formatSection.trim() !== ''
@@ -70,9 +65,8 @@ export const register: Register = (on, options) => {
     const verdict = complaint(e.text)
     if (!verdict.isHit) return next(e)
 
-    const [session, home] = await Promise.all([sessionRef($).catch(() => null), homeDir($)])
-    const path = file.startsWith('~/') ? `${home}/${file.slice(2)}` : file
+    const session = await sessionRef($).catch(() => null)
     $.ui.log(`claims-reminder: «${verdict.word.slice(0, 40)}» read as a complaint; reminder attached`, { to: 'debug' })
-    return next({ ...e, context: [...(e.context ?? []), reminder(path, section, session)] })
+    return next({ ...e, context: [...(e.context ?? []), reminder(file, section, session)] })
   })
 }
