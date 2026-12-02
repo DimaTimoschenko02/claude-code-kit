@@ -183,3 +183,15 @@ test('hook runs through a symlinked skill folder, as install --link leaves it', 
     input: JSON.stringify({ tool_input: { file_path: f } }), encoding: 'utf8' }).stdout;
   assert.equal(JSON.parse(out).decision, 'block');
 });
+
+// Real refusals 26.11–02.12: specs hard-wrapped at 120 characters put `→ \`test\`` on an item's second line, and the
+// linter, reading the bullet line alone, refused specs that named every test.
+test('a test on a wrapped line of the same item counts; a pointer without backticks and the next item do not', () => {
+  const wrapped = GOOD_RU
+    .replace('- **П1** — второй импорт того же файла ничего не меняет → `ingest.spec.ts: same file twice`',
+      '- **П1** — второй импорт того же файла ничего не меняет, даже\n  после рестарта воркера →\n  `ingest.spec.ts: same file twice`\n'
+      + '- **П2** — пустой файл → тот же тест\n  без пути');
+  const out = lint(wrapped, { language: 'ru' });
+  assert.ok(!out.errors.some((e) => e.startsWith('П1:')), out.errors.join('\n'));
+  assert.ok(out.errors.some((e) => e.startsWith('П2:')), out.errors.join('\n'));
+});

@@ -23,10 +23,15 @@ line on what it does. The main query whole. A new module — a dependency diagra
 
 ## Acceptance
 
+<Every A line ends with its test in backticks after the arrow: «→ `test path -t "case"`» or «→ `command`». The same
+file is named again by its path in backticks, not «→ same test»; wrapping inside an item is fine.>
+
 - **A1** — <behaviour visible from outside> → `<test or command>`
 - **A2** — …
 
 ## Where it bites
+
+<Every line names its test in backticks: «→ `test path -t "case"`». A pointer «→ A1» is not a test — repeat the path.>
 
 - <input or state the task is silent about> — <what a person expects> → `<test>` (part: <which>)
 

@@ -137,6 +137,18 @@ function proseLines(body) {
   return out;
 }
 
+// A list item with its wrapped lines: specs are hard-wrapped at 120 characters, so the `→ \`test\`` of an item often
+// sits on its second or third line. Reading the bullet line alone refused specs that named every test.
+function itemText(content, head) {
+  const at = content.indexOf(head);
+  const parts = [head.raw];
+  for (const l of content.slice(at + 1)) {
+    if (l.code || !/^\s+\S/.test(l.raw) || /^\s*([-*]|\d+\.)\s+/.test(l.raw)) break;
+    parts.push(l.raw.trim());
+  }
+  return parts.join(' ');
+}
+
 const isTemplateHint = (l) => /^\s*<[^>]*>\s*$/.test(l) || /^\s*\|?\s*<[^>]*>\s*\|/.test(l);
 
 export function lint(text, { language = 'en', extraSections = [], asks = [] } = {}) {
@@ -172,13 +184,13 @@ export function lint(text, { language = 'en', extraSections = [], asks = [] } = 
       if (!rows.length) errors.push(msg.noAcceptance(label));
       for (const r of rows) {
         const id = r.raw.match(new RegExp(`${label}\\d+`))[0];
-        const after = r.raw.split('→').slice(1).join('→');
+        const after = itemText(content, r).split('→').slice(1).join('→');
         if (!/`[^`]+`/.test(after)) errors.push(msg.noCheck(id));
       }
     }
     if (s.items === 'bullets-with-check') {
       for (const r of content.filter((l) => /^\s*[-*]\s+/.test(l.raw) && !isTemplateHint(l.raw.replace(/^\s*[-*]\s+/, '')))) {
-        if (!/`[^`]+`/.test(r.raw)) errors.push(msg.biteNoTest(r.raw.replace(/^\s*[-*]\s+/, '').slice(0, 60)));
+        if (!/`[^`]+`/.test(itemText(content, r))) errors.push(msg.biteNoTest(r.raw.replace(/^\s*[-*]\s+/, '').slice(0, 60)));
       }
     }
     if (s.key === 'decisions' && !content.some((l) => l.code)) warnings.push(msg.noCode);

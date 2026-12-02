@@ -38,7 +38,7 @@ without changing anything visible from outside, it is a decision only when chang
 
 Numbered lines, `- **П1** — <behaviour visible from outside> → \`<test or command>\`` (`A1` in English). Behaviour, not
 internals: «the second import of the same file changes nothing», not «the hash is checked». Every line names the test
-or the command that proves it; the coder hands back that command's output. Tests come from real cases in the data and
+or the command that proves it, in backticks after the arrow — a «same file» or «→ A1» pointer is not one; the coder hands back that command's output. Tests come from real cases in the data and
 past breakages, not from enumerating parameters.
 
 ## Where it bites
