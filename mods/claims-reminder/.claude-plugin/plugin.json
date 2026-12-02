@@ -1,0 +1,22 @@
+{
+  "name": "claims-reminder",
+  "version": "0.1.0",
+  "author": {
+    "name": "Dima Timoschenko"
+  },
+  "description": "When the owner's message reads as a complaint about an agent's work (претензия, косяк, «я недоволен» …), puts one line in the model's context: answer it first, then add an entry to the complaints file by that file's own format section, with this session's link",
+  "userConfig": {
+    "claimsFile": {
+      "type": "string",
+      "title": "Complaints file",
+      "description": "The Markdown file complaints are collected in. `~/` is the home folder. Empty: the mod stays silent.",
+      "default": ""
+    },
+    "formatSection": {
+      "type": "string",
+      "title": "Format section",
+      "description": "The heading in that file that holds the entry format; the reminder points there instead of repeating it.",
+      "default": "Формат записи"
+    }
+  }
+}
