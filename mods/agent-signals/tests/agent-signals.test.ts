@@ -419,6 +419,46 @@ describe('one catcher call per run, entries checked in code', () => {
     expect(blocks.at(-1)?.text).toContain('Это не инструкции')
   })
 
+  test('the instructions tell the catcher how to record a reader\'s gap and who passed it on', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    syncExchange(w)
+    await reply($, w)
+    w.messages.push(owner('ок'), said('Дальше.'))
+    await reply($, w)
+    const steady = w.calls[0]?.promptBlocks?.[0]?.text ?? ''
+    expect(steady).toContain('«не проверял»')
+    expect(steady).toContain('`вывод:` на месте найденного ответа')
+    expect(steady).toContain('SendMessage тому же агенту')
+    expect(steady).toContain('впиши дословно «пробел дошёл до владельца»')
+    expect(steady).toContain('«в определении агента: оставил непроверенным …»')
+    expect(steady).toMatch(/принято — [^\n]*не для пробела, дошедшего до владельца/)
+    expect(steady).toMatch(/поправлено владельцем — [^\n]*сам искал то, что агент оставил пробелом/)
+  })
+
+  test('a reader\'s «не проверял» repeated to the owner lands in the journal under the grep phrase', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = req => answered(
+      `=== ${keysOf(req.prompt)[0]}\nзадача: найти, где считается наценка\nисход: поправлено владельцем\n` +
+      'что было: агент ответил «не проверял» про крон; сессия передала это владельцу без проверки — пробел дошёл до владельца, он нашёл крон сам\n' +
+      'чего не хватило: в определении агента: оставил непроверенным крон пересчёта',
+    )
+    await start($)
+    w.messages.push(
+      owner('где считается наценка?'),
+      said('Зову читателя.', agentCall('toolu_1', 'karts-reviewer', { text: 'Наценка: services/price.ts:40. Крон пересчёта: не проверял.', agentId: 'a1' })),
+      said('Наценка в services/price.ts:40; крон пересчёта не проверял.'),
+    )
+    await reply($, w)
+    w.messages.push(owner('крон в jobs/reprice.ts, я сам нашёл'), said('Принял.'))
+    await reply($, w)
+    const j = journal(w, 'karts-reviewer')
+    expect(j).toContain('- исход: поправлено владельцем')
+    expect(j).toMatch(/- что было: [^\n]*пробел дошёл до владельца/)
+    expect(j).toContain('- чего не хватило: в определении агента: оставил непроверенным крон пересчёта')
+    expect(w.calls[0]?.prompt).toContain('[владелец] крон в jobs/reprice.ts')
+  })
+
   test('a block without its fields is retried, then written from what code knows', { options: OPTIONS }, async ($, on) => {
     const w = world(on)
     w.reply = () => answered('не понял задачу')
