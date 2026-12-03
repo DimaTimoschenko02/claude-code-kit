@@ -182,7 +182,7 @@ export const hasEscalate = (description: string | undefined) => ESCALATE.test(de
 /** The part of an Agent call the checks read. */
 export type AgentCall = { subagent_type?: string; description?: string; prompt?: string; model?: string }
 
-export type Check = 'sol-route' | 'catch-all' | 'model-typed' | 'model-builtin' | 'model-inherit' | 'subscription'
+export type Check = 'sol-route' | 'catch-all' | 'model-typed' | 'model-builtin' | 'model-inherit' | 'subscription' | 'codex-limit'
 
 /**
  * `deny` refuses the call: it would do harm as sent (the parent's model, a stronger model than its own, work the
