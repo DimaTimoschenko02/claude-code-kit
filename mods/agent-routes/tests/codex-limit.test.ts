@@ -32,6 +32,15 @@ const ROUTES = JSON.stringify({
       sol: true,
       marker: '[claude-check]',
     },
+    {
+      work: 'Численная спека физики',
+      default: 'Sol: `bash .claude/bin/sol-physicist.sh <task.md> <out-dir>`',
+      fallback: '`karts-physicist` (Opus) с `[opus-compare]` в промпте',
+      agent: 'karts-physicist',
+      sol: true,
+      marker: '[opus-compare]',
+      keepModelAtLimit: true,
+    },
     { work: 'Ревью диффа против спеки', default: '`karts-reviewer` (Opus)' },
   ],
 })
@@ -41,6 +50,7 @@ const AGENTS: Record<string, string> = {
   [`${ROOT}/.claude/agents/karts-coder.md`]: md('karts-coder', 'sonnet'),
   [`${ROOT}/.claude/agents/spec-builder-check.md`]: md('spec-builder-check', 'sonnet'),
   [`${ROOT}/.claude/agents/karts-reviewer.md`]: md('karts-reviewer', 'opus'),
+  [`${ROOT}/.claude/agents/karts-physicist.md`]: md('karts-physicist', 'opus'),
 }
 
 /** A token_count line as Codex writes it (shape copied from a real rollout). */
@@ -193,6 +203,34 @@ test('Codex at 100% until a future reset: Opus coder refused with the Sonnet cal
   const gpSonnet = await agent($, { subagent_type: 'general-purpose', model: 'sonnet', description: 'escalate: Sol hit the usage limit' })
   expect(gpSonnet.deny).toBeUndefined()
   expect(w.calls.length).toBe(2)
+})
+
+// The owner's call (03.12): physics is design work and keeps Opus when Sol is at its limit.
+const PHYSICS = { subagent_type: 'karts-physicist', description: 'escalate: Sol at its usage limit, physics spec', prompt: '[opus-compare] spec' }
+
+test('a keepModelAtLimit route: its Opus agent runs when Codex is at its limit, never above its own model', async ($, on) => {
+  const w = world(on, {
+    [`${DAY}/rollout-limit.jsonl`]: { text: rollout(reading('2026-12-03T10:00:00Z', 100, LIMIT_UNTIL)), mtime: NOW - 60_000 },
+  })
+  await start($)
+  expect((await agent($, PHYSICS)).deny).toBeUndefined()
+  expect((await agent($, { ...PHYSICS, model: 'opus' })).deny).toBeUndefined()
+  expect(w.calls.length).toBe(2)
+  // Fable is above the physicist's own Opus: refused with the Sonnet call as for any other role.
+  expect((await agent($, { ...PHYSICS, model: 'fable' })).deny).toContain('`model: "sonnet"`')
+  // A coder on the same limit still goes to Sonnet.
+  expect((await agent($, STALE)).deny).toContain('[sonnet-coder]')
+})
+
+test('a keepModelAtLimit route while Codex has room: the Opus physicist is refused, the work goes to Sol', async ($, on) => {
+  const w = world(on, {
+    [`${DAY}/rollout-a.jsonl`]: { text: rollout(reading('2026-12-03T11:19:45Z', 2, FUTURE)), mtime: NOW - 60_000 },
+  })
+  await start($)
+  const r = await agent($, PHYSICS)
+  expect(r.deny).toContain('Codex не в лимите')
+  expect(r.deny).toContain('sol-physicist.sh')
+  expect(w.calls.length).toBe(0)
 })
 
 test('a run that ended on usage_limit_exceeded after its reading counts as the limit, quoted in the refusal', async ($, on) => {

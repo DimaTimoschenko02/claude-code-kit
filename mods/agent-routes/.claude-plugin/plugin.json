@@ -1,8 +1,8 @@
 {
   "name": "agent-routes",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "author": {
     "name": "Dima Timoschenko"
   },
-  "description": "Keeps the agent routing rules in the system prompt from the first turn (general rules plus the project's .claude/agent-routes.json table) and checks Agent and codex exec calls against them: Sol routes, a call that would inherit the parent session's model, model above frontmatter, Codex sandbox and newest model of its family, the project's own Codex launcher; an Opus/Fable or escalated Agent call justified by a Codex limit against Codex's newest rate-limit reading (room → route to Sol, at the limit → Sonnet, not Opus); a catch-all call (general-purpose, claude) runs with the typed agents and the model rule attached as a hint; refuses a shell command that starts a new Claude session on Fable (Fable stays allowed as a subagent)."
+  "description": "Keeps the agent routing rules in the system prompt from the first turn (general rules plus the project's .claude/agent-routes.json table) and checks Agent and codex exec calls against them: Sol routes, a call that would inherit the parent session's model, model above frontmatter, Codex sandbox and newest model of its family, the project's own Codex launcher; an Opus/Fable or escalated Agent call justified by a Codex limit against Codex's newest rate-limit reading (room → route to Sol, at the limit → Sonnet, not Opus, unless the route keeps its agent's model); a catch-all call (general-purpose, claude) runs with the typed agents and the model rule attached as a hint; refuses a shell command that starts a new Claude session on Fable (Fable stays allowed as a subagent)."
 }

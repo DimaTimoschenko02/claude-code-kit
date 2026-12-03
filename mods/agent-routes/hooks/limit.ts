@@ -15,7 +15,7 @@ export type CodexState =
   | { kind: 'unknown' }
 
 /** What an Agent call that cites a Codex limit is: its type, the model it would run on, its Sol route if any. */
-export type Trigger = { type: string; family: Family | null; route: Route | null }
+export type Trigger = { type: string; family: Family | null; own: Family | null; route: Route | null }
 
 /** Bytes read from the end of a rollout first; then once more, further back. Measured: the last reading sits <40 KB from the end. */
 export const TAIL_BYTES = 64 * 1024
@@ -69,7 +69,7 @@ export function limitTrigger(call: AgentCall, routes: Routes | null, agents: Age
   const cited = mentionsLimit(call.description) || (!claudeDefault(type, routes) && promptMentionsLimit(call.prompt))
   if (!cited) return null
   const route = routes?.routes.find(r => r.sol === true && r.agent === type && type !== '') ?? null
-  return { type, family: fam, route }
+  return { type, family: fam, own: own?.model ?? null, route }
 }
 
 const oneLine = (s: string, max: number) => {
@@ -165,6 +165,8 @@ export function limitDecision(t: Trigger, state: CodexState): Decision {
     }
   }
   if (t.family !== 'opus' && t.family !== 'fable') return { kind: 'pass' }
+  // A route marked keepModelAtLimit (design work such as a physics spec) keeps its agent's own model, never above it.
+  if (t.route?.keepModelAtLimit && (t.family === t.own || (t.family === 'opus' && t.own === 'fable'))) return { kind: 'pass' }
   const r = state.kind === 'limited' ? state.reading : null
   const err = state.kind === 'limited' ? state.error : null
   const until = r && r.resetsAt !== null && (r.used >= 100 || r.reached) ? ` до ${when(r.resetsAt)}` : ''

@@ -381,3 +381,11 @@ test('a raw codex exec is a launch; text about it and the launcher itself are no
   }
   expect(launcherReason('bin/codex-run --cd <wt>')).toContain('```bash\nbin/codex-run --cd <wt>\n```')
 })
+
+test('keepModelAtLimit is an optional boolean on a route, kept only when present', () => {
+  const one = (extra: Record<string, unknown>) =>
+    parseRoutes(JSON.stringify({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true, ...extra }] }))
+  expect(one({ keepModelAtLimit: true })).toEqual({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true, keepModelAtLimit: true }], notes: [] })
+  expect('error' in one({ keepModelAtLimit: 'yes' })).toBe(true)
+  expect(one({})).toEqual({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true }], notes: [] })
+})

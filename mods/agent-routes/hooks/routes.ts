@@ -9,6 +9,8 @@ export type Route = {
   agent?: string
   sol?: boolean
   marker?: string
+  /** A Sol route whose Claude agent keeps its own model when Codex is at its limit (design work), not Sonnet. */
+  keepModelAtLimit?: boolean
 }
 
 /** `codexLauncher`: the command the project starts Codex with; a raw `codex exec` is then refused with it. */
@@ -80,6 +82,9 @@ export function parseRoutes(text: string): Routes | { error: string } {
     }
     if (o.sol !== undefined && typeof o.sol !== 'boolean') return { error: `routes[${i}].sol is not a boolean` }
     if (o.sol === true && o.agent === undefined) return { error: `routes[${i}]: \`sol\` needs \`agent\`` }
+    if (o.keepModelAtLimit !== undefined && typeof o.keepModelAtLimit !== 'boolean') {
+      return { error: `routes[${i}].keepModelAtLimit is not a boolean` }
+    }
     routes.push({
       work: o.work,
       default: o.default,
@@ -87,6 +92,7 @@ export function parseRoutes(text: string): Routes | { error: string } {
       ...(o.agent === undefined ? {} : { agent: (o.agent as string).trim() }),
       ...(o.sol === undefined ? {} : { sol: o.sol }),
       ...(o.marker === undefined ? {} : { marker: o.marker as string }),
+      ...(o.keepModelAtLimit === undefined ? {} : { keepModelAtLimit: o.keepModelAtLimit }),
     })
   }
   const notes = obj.notes ?? []
