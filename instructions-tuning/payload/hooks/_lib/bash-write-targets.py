@@ -9,6 +9,7 @@ Heuristic, tuned against false positives: reading a governed file (cat, grep, se
 not count. A path counts only when it is
 - the target of `>` / `>>` or an argument of `tee`;
 - any path argument of a segment running `sed -i`, `perl -i`, `truncate`, `rm`, `mv`, or the last argument of `cp`;
+- the first path argument of `outside-write` (a project tool that writes stdin to the file it names);
 - a path literal (holds a `/` or is a file name like `SKILL.md`) inside an interpreter heredoc (`python3 - <<EOF`,
   `node <<EOF`) that sits in a statement making a write call (`open(…, 'w'|'a')`, `write_text`, `writeFileSync`,
   `os.remove`, …; a statement runs on while its brackets are open) outside the call's data argument, or that is bound to
@@ -467,6 +468,8 @@ def main():
                 add(a)
         elif prog == "cp" and len(args) >= 2:
             add(args[-1])
+        elif prog == "outside-write" and args:
+            add(args[0])
         for _ in range(closes):
             if subshells:
                 here[0] = subshells.pop()

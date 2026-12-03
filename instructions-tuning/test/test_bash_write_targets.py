@@ -270,3 +270,15 @@ class OtherBranchesUnchanged(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class OutsideWrite(unittest.TestCase):
+    """`outside-write <path>` writes stdin to the path it names: without this the skill gate never saw a card edited
+    through it, and the tool would be a way around the gate."""
+
+    def test_path_argument_with_heredoc(self):
+        cmd = "~/p/bin/outside-write '/v/tasks/PH-1/PH-1.md' --edit <<'EOF'\n<<<<<<< OLD\na\n=======\nb\n>>>>>>> NEW\nEOF"
+        self.assertEqual(targets(cmd), ["/v/tasks/PH-1/PH-1.md"])
+
+    def test_flag_before_path(self):
+        self.assertEqual(targets("bin/outside-write --append /v/x.md < /tmp/in"), ["/v/x.md"])
