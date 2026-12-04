@@ -112,7 +112,7 @@ A removal is a hypothesis. If what the rule guarded against comes back, re-add i
 reads config commits from git — the project, `~/.claude`, the repos behind linked skills — and checks the artifact
 is alive with no line from you. When the edit should move a behaviour you can name, also append one `type:"change"`
 line to `.claude/state/chat-audit/ledger.jsonl` — format in chat-audit `modes/land.md`: `class` = the failure class
-from step 1, one sentence; `signal` = the line, tool parameter, skill load or hook decision this edit should move
+from step 1, one sentence, and `class_ru` = the same in plain Russian, ≤12 words (the owner reads it in the verdict message); `signal` = the line, tool parameter, skill load or hook decision this edit should move
 (`src`, `re`, `want`); `occasion` = when it applies (`null` → the source's default). Then
 `node <chat-audit dir>/lib/effect.mjs record --id C-<n> --project <dir>` freezes the 7-day baseline.
 No signal to name → no line; the commit is the record.

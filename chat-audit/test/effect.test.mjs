@@ -11,7 +11,7 @@ import { execFileSync } from 'node:child_process';
 const T = fs.mkdtempSync(path.join(os.tmpdir(), 'effect-git-'));
 process.env.HOME = path.join(T, 'home');
 process.env.USERPROFILE = process.env.HOME;   // os.homedir() reads USERPROFILE on Windows
-const { gitChanges, artifactOf } = await import('../payload/skills/chat-audit/lib/effect.mjs');
+const { gitChanges, artifactOf, fileLines } = await import('../payload/skills/chat-audit/lib/effect.mjs');
 
 const git = (dir, ...args) => execFileSync('git', ['-C', dir, '-c', 'user.name=t', '-c', 'user.email=t@t', ...args], { stdio: 'pipe' });
 const put = (file, text) => { fs.mkdirSync(path.dirname(file), { recursive: true }); fs.writeFileSync(file, text); };
@@ -108,6 +108,17 @@ test('artifactOf: what counts as agent config', () => {
   assert.deepEqual(artifactOf('memory/feedback_pair-work.md'), { kind: 'memory', name: 'memory/feedback_pair-work.md' });
   assert.equal(artifactOf('memory/project/workspace.md'), null);
   assert.deepEqual(artifactOf('bin/envr'), { kind: 'tool', name: 'envr' });
+});
+
+// fileLines streams a transcript in chunks: same lines as split('\n'), multi-byte text and long lines across chunk edges.
+test('fileLines yields what split gives, whatever the chunk size', () => {
+  const text = ['{"a":"привет мир"}', '', 'x'.repeat(5000), '{"b":"日本語 ✓"}', 'last-no-newline'].join('\n');
+  const file = path.join(T, 'lines.jsonl');
+  fs.writeFileSync(file, text);
+  for (const chunk of [1, 3, 7, 64, 4096, 1 << 20]) assert.deepEqual([...fileLines(file, chunk)], text.split('\n'), `chunk ${chunk}`);
+  fs.writeFileSync(file, text + '\n');
+  assert.deepEqual([...fileLines(file, 5)], text.split('\n'));
+  assert.deepEqual([...fileLines(path.join(T, 'missing.jsonl'))], []);
 });
 
 test.after(() => fs.rmSync(T, { recursive: true, force: true }));

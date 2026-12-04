@@ -69,6 +69,8 @@ convention just because this skill has a path.
 - `lens` — required on every line, findings and changes alike: the mandatory item id as text (`"8"`, `"Ж"`) or the lens
   name (`"tokens"`, `"friction"`, `"free-reader"`) from `audit-mandatory-items.md`. A line without it lands in the
   «без линзы» history note, and `runs.mjs` prints how many there are.
+- `class_ru` — what the owner reads in the nightly verdict message (effect-watch): the same class in plain Russian, short, in
+  the owner's words (what broke, not the mechanism). `effect.mjs record` warns when it is missing.
 - `class` — the failure class in one sentence, the same words each time the same problem comes up: the history matches
   returns on lens + class. The form words (missing, exists-but-did-not-fire, …) match nothing.
 - **A fix that rotted** — the class is back after an accepted change — is one finding line in this shape, so every
@@ -101,7 +103,7 @@ worked: four token audits advised the same thing because no fix carried a number
 
 ```json
 {"type":"change","id":"C-<n+1>","ts":"<iso>","applied_at":"<iso, when logged after the fact>","lens":"<item id or lens name>","session":"<id8>","kind":"hook-guard|hook-injector|skill|rule|memory|agent|tool|settings",
- "paths":["…"],"commit":"<sha>|null","scope":"project|global","class":"<the failure class, one sentence>","trigger":"<session/ts of the complaint>",
+ "paths":["…"],"commit":"<sha>|null","scope":"project|global","class":"<the failure class, one sentence>","class_ru":"<the same in plain Russian, ≤12 words: what was fixed>","trigger":"<session/ts of the complaint>",
  "supersedes":"C-<k>|null","co_changes":["C-<m>"],
  "signal":{"src":"assistant|user|tool:<Name>[.field]|skill|deny:<hook>|hooklog:<hook>|metric:<name>","re":"<regex>","want":"down|zero|up|present","by":0.1}|null,
  "signals_extra":[{"src":"metric:<name>","want":"down|up"}],

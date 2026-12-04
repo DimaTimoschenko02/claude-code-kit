@@ -202,6 +202,34 @@ function defaultOccasion(signal) {
 
 // ------------------------------------------------------------------ transcript pass
 
+/**
+ * Lines of a file, one at a time, read in 1 MB chunks: memory grows with the longest line, not the file. A
+ * transcript runs to hundreds of MB; `readFileSync` + `split` held the text and the line array at once (4.3 GB peak
+ * on the nightly effect-watch run). Splits on the 0x0A byte, so a multi-byte character never straddles a chunk.
+ */
+export function* fileLines(file, chunk = 1 << 20) {
+  let fd;
+  try { fd = fs.openSync(file, 'r'); } catch { return; }
+  try {
+    const buf = Buffer.allocUnsafe(chunk);
+    let rest = [];   // pieces of the line the last chunk ended in the middle of
+    for (;;) {
+      let n;
+      try { n = fs.readSync(fd, buf, 0, chunk, null); } catch { return; }
+      if (!n) break;
+      const view = buf.subarray(0, n);
+      let from = 0, nl;
+      while ((nl = view.indexOf(10, from)) !== -1) {
+        if (rest.length) { rest.push(Buffer.from(view.subarray(from, nl))); yield Buffer.concat(rest).toString('utf8'); rest = []; }
+        else yield view.toString('utf8', from, nl);
+        from = nl + 1;
+      }
+      if (from < n) rest.push(Buffer.from(view.subarray(from)));
+    }
+    if (rest.length) yield Buffer.concat(rest).toString('utf8');
+  } finally { fs.closeSync(fd); }
+}
+
 /** `since`: a file last written before it holds no event of any window — skipped unread (all projects = 4.9 GB). */
 function transcriptFiles(project, scope = 'subtree', since = 0) {
   const out = [];
@@ -245,13 +273,11 @@ export function scanTranscripts(project, emit, { scope = 'subtree', since = 0 } 
   const seenCall = new Set(), seenCompact = new Set();
   const hookTests = new Set();   // tool_use ids of calls that feed a payload to a hook — their denies are tests
   for (const { file, session, main } of transcriptFiles(project, scope, since)) {
-    let raw;
-    try { raw = fs.readFileSync(file, 'utf8'); } catch { continue; }
     // The user's words only: an agent-launched session opens with the agent's brief, a headless run is all the
     // agent's (lib/origin.mjs) — counted as the user, they move every `user` signal without the user saying a word.
     const launchFacts = claudeFactsCollector();
     let opened = false, hadCall = false;
-    for (const line of raw.split('\n')) {
+    for (const line of fileLines(file)) {
       if (!line) continue;
       const isResult = line.includes('"tool_result"');
       if (isResult && !line.includes('hook error')) continue;   // the bulk of the bytes, nothing to count
@@ -340,7 +366,7 @@ export function readHookLog(project) {
     let files;
     try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
     for (const f of files) {
-      for (const l of fs.readFileSync(path.join(dir, f), 'utf8').split('\n')) {
+      for (const l of fileLines(path.join(dir, f))) {
         if (!l) continue;
         try {
           const o = JSON.parse(l);
@@ -791,6 +817,9 @@ function main() {
         : { days: 7, hits: m.before.hits, occasions: m.before.occasions, at };
     }
     rewriteLines(ledger, new Map(want.map((r) => [r.id, r])));
+    // The owner reads the verdict message by this name (effect-watch → Telegram): English `class` is not for him.
+    const nameless = want.filter((r) => !String(r.class_ru || '').trim()).map((r) => r.id);
+    if (nameless.length) console.error(`warning: ${nameless.join(', ')} ha${nameless.length > 1 ? 've' : 's'} no class_ru — add the failure class in plain Russian (≤12 words: what was fixed) to the ledger line; the owner's verdict message shows it`);
     console.log(`baseline frozen for ${want.length} change line(s): ${want.map((r) => `${r.id} ${JSON.stringify(r.baseline)}`).join(', ')}`);
     return;
   }
