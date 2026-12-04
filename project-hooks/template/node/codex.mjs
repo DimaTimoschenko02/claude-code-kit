@@ -29,17 +29,23 @@ function patchInputs(raw, args) {
   const cwd = String(raw.cwd ?? '');
   const inputs = [];
   let current = null;
+  let patchLines = null;
   for (const line of patch.split(/\r?\n/)) {
+    if (line === '*** End Patch') break;
     const op = PATCH_OPS.find((o) => line.startsWith(o));
     if (op) {
       current = { file_path: joinPath(cwd, line.slice(op.length).trim()), old_string: '', new_string: '' };
-      inputs.push({ ...raw, tool_name: op === '*** Add File: ' ? 'Write' : 'Edit', tool_input: current });
+      patchLines = op === '*** Update File: ' ? [] : null;
+      inputs.push({ ...raw, tool_name: op === '*** Add File: ' ? 'Write' : 'Edit', tool_input: current,
+        ...(patchLines ? { patch_lines: patchLines } : {}) });
     } else if (current && line.startsWith('*** Move to: ')) {
-      inputs.push({ ...raw, tool_name: 'Edit', tool_input: { file_path: joinPath(cwd, line.slice(13).trim()) } });
-    } else if (current && line.startsWith('+')) {
-      current.new_string += `${line.slice(1)}\n`;
-    } else if (current && line.startsWith('-')) {
-      current.old_string += `${line.slice(1)}\n`;
+      inputs.push({ ...raw, tool_name: 'Edit', tool_input: { file_path: joinPath(cwd, line.slice(13).trim()) },
+        ...(patchLines ? { patch_lines: patchLines, patch_source: current.file_path } : {}) });
+    } else if (current) {
+      // Keep the hunk context for checks that need the resulting whole file.
+      patchLines?.push(line);
+      if (line.startsWith('+')) current.new_string += `${line.slice(1)}\n`;
+      if (line.startsWith('-')) current.old_string += `${line.slice(1)}\n`;
     }
   }
   for (const input of inputs) {

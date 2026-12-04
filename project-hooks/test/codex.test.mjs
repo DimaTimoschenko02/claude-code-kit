@@ -25,6 +25,16 @@ test('apply_patch becomes one Write or Edit per file, relative paths under cwd',
   assert.deepEqual([inputs[1].tool_input.old_string, inputs[1].tool_input.new_string], ['was\n', 'is\n']);
 });
 
+test('update and move inputs keep the context and boundaries of each patch hunk', () => {
+  const lines = ['@@ # Heading', ' before', '-old', '+new', '@@', ' after', '+more', '*** End of File'];
+  const patch = ['*** Begin Patch', '*** Update File: old.md', '*** Move to: new.md', ...lines, '*** End Patch', ''].join('\n');
+  const [source, target] = claudeInputs({ tool_name: 'apply_patch', cwd: '/repo', tool_input: patch });
+  assert.deepEqual(source.patch_lines, lines);
+  assert.deepEqual(target.patch_lines, lines);
+  assert.equal(target.patch_source, '/repo/old.md');
+  assert.equal(target.tool_input.file_path, '/repo/new.md');
+});
+
 test('shell calls become Bash with tool_input.command; workdir becomes cwd', () => {
   const [a] = claudeInputs({ tool_name: 'exec_command', tool_input: { cmd: 'ls', workdir: 'C:/w' } });
   assert.deepEqual([a.tool_name, a.tool_input.command, a.cwd], ['Bash', 'ls', 'C:/w']);
@@ -114,6 +124,19 @@ function hasSh() {
     return false;
   }
 }
+
+test('the generated command runs the table through a workspace .claude link', { skip: !hasSh() }, async () => {
+  const root = project();
+  const workspace = join(root, 'workspace');
+  await install(root);
+  writeFileSync(join(root, '.claude/skills/project-hooks/core/index.mjs'), TABLE);
+  mkdirSync(workspace);
+  symlinkSync(join(root, '.claude'), join(workspace, '.claude'), 'junction');
+  const [group] = codexGroups([{ name: 'a', event: 'PreToolUse', run: () => null }]).PreToolUse;
+  const out = execFileSync('sh', ['-c', group.hooks[0].command], { cwd: workspace, encoding: 'utf8',
+    input: JSON.stringify({ tool_name: 'apply_patch', cwd: workspace, tool_input: '*** Add File: secret.md\n+x' }) });
+  assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
+});
 
 test('install creates no Codex file for a Claude-only table, keeps a right one byte for byte, never writes over a broken one', async () => {
   const root = project();
