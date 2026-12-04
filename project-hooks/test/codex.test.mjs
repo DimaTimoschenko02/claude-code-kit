@@ -2,7 +2,7 @@
 // Run: node --test project-hooks/test/
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
@@ -90,6 +90,20 @@ test('the POSIX command finds the runner from a workspace folder that is not a g
   const env = { ...process.env, GIT_CEILING_DIRECTORIES: join(root, '..') };
   const out = execFileSync('sh', ['-c', group.hooks[0].command], { cwd: root, env, encoding: 'utf8' });
   assert.equal(out, 'Stop --codex');
+});
+
+test('the generated hook runs through a symlinked workspace .claude', { skip: !hasSh() }, async (t) => {
+  const workspace = project();
+  t.after(() => rmSync(workspace, { recursive: true, force: true }));
+  const repo = join(workspace, 'repo');
+  await install(repo);
+  writeFileSync(join(repo, '.claude/skills/project-hooks/core/index.mjs'), TABLE);
+  symlinkSync(join(repo, '.claude'), join(workspace, '.claude'), 'junction');
+  const command = codexGroups([{ name: 'guard', event: 'PreToolUse', run: () => null }]).PreToolUse[0].hooks[0].command;
+  const env = { ...process.env, GIT_CEILING_DIRECTORIES: join(workspace, '..') };
+  const input = JSON.stringify({ tool_name: 'apply_patch', cwd: workspace, tool_input: { command: '*** Add File: secret.md\n+a' } });
+  const out = execFileSync('sh', ['-c', command], { cwd: workspace, env, input, encoding: 'utf8' });
+  assert.equal(JSON.parse(out).hookSpecificOutput.permissionDecision, 'deny');
 });
 
 function hasSh() {

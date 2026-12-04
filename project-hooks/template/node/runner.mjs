@@ -7,7 +7,7 @@
 // usage: node runner.mjs <Event> [--only <name>] [--codex]   (stdin: the hook input)
 // Copied from claude-code-kit/project-hooks: change the kit, then `project-hooks install`, not this copy.
 import { spawn } from 'node:child_process';
-import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, statSync, writeFileSync } from 'node:fs';
+import { appendFileSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, statSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -126,4 +126,5 @@ async function main() {
   if (out) process.stdout.write(`${JSON.stringify(out)}\n`);
 }
 
-if (process.argv[1] && fsPath(process.argv[1]) === fsPath(fileURLToPath(import.meta.url))) await main();
+// Node resolves import.meta.url through symlinks, while argv[1] keeps the path the workspace used.
+if (process.argv[1] && existsSync(process.argv[1]) && fsPath(realpathSync(process.argv[1])) === fsPath(fileURLToPath(import.meta.url))) await main();
