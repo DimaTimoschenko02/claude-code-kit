@@ -694,13 +694,13 @@ export function gitChanges(project, hand, since) {
  * Measure ledger changes (and, unless `ids` or `git:false`, the rows from git). A global change is measured on every
  * project's transcripts, a project change on this project's. Returns ledger rows in ledger order, then git rows.
  */
-export function measure({ project, ledger, ids = null, now = Date.now(), git: useGit = true, days = GIT_DAYS }) {
+export function measure({ project, ledger, ids = null, now = Date.now(), git: useGit = true, days = GIT_DAYS, errors = null }) {
   const hand = readLedger(ledger).filter((r) => r && r.type === 'change' && (!ids || ids.includes(r.id)));
   const all = [...hand, ...(useGit && !ids ? gitChanges(project, readLedger(ledger).filter((r) => r && r.type === 'change'), now - days * DAY) : [])];
   const res = new Map();
   for (const scope of ['subtree', 'all']) {
     const group = all.filter((ch) => (ch.scope === 'global') === (scope === 'all'));
-    measureGroup(project, group, now, scope).forEach((r, i) => res.set(group[i], r));
+    measureGroup(project, group, now, scope, errors).forEach((r, i) => res.set(group[i], r));
   }
   return all.map((ch) => res.get(ch));
 }
@@ -716,19 +716,30 @@ function measureMetric(ch, signal, sp, ts, now) {
   return { signal: signal.src, metric: name, before, after, verdict: metricVerdict(signal, ts, before, after, now) };
 }
 
-function measureGroup(project, changes, now, scope) {
+// With `errors` (a Map) one bad line (unknown metric, broken regex) is recorded there under its id and measured as
+// null: the transcripts are scanned once for everyone. Without it the first bad line throws, as the CLI wants.
+function measureGroup(project, changes, now, scope, errors = null) {
   const specs = [];
+  const bad = new Set();
+  const guard = (ch, fn) => {
+    try { return fn(); } catch (error) {
+      if (!errors) throw error;
+      errors.set(ch.id, error.message); bad.add(ch); return null;
+    }
+  };
   for (const ch of changes) {
     if (!ch.signal) continue;
-    const sig = compile(ch.signal);
-    if (sig.kind === 'metric') {
-      (ch.signals_extra || []).forEach((x) => metricName(x.src));   // a typo in an extra fails loudly too
-      specs.push({ ch, sig, calls: [], compacts: [] });
-      continue;
-    }
-    const occ = compile(ch.occasion || defaultOccasion(ch.signal));
-    // Counted in sessions when the occasion is a session, or the signal is a skill load (one load per session is enough).
-    specs.push({ ch, sig, occ, perSession: sig.kind === 'skill' || occ.kind === 'sessions', hits: [], occs: [] });
+    guard(ch, () => {
+      const sig = compile(ch.signal);
+      if (sig.kind === 'metric') {
+        (ch.signals_extra || []).forEach((x) => metricName(x.src));   // a typo in an extra fails loudly too
+        specs.push({ ch, sig, calls: [], compacts: [] });
+        return;
+      }
+      const occ = compile(ch.occasion || defaultOccasion(ch.signal));
+      // Counted in sessions when the occasion is a session, or the signal is a skill load (one load per session is enough).
+      specs.push({ ch, sig, occ, perSession: sig.kind === 'skill' || occ.kind === 'sessions', hits: [], occs: [] });
+    });
   }
   const feed = (ev) => {
     for (const sp of specs) {
@@ -749,7 +760,9 @@ function measureGroup(project, changes, now, scope) {
     log.forEach(feed);
     hookLogStart = log.reduce((m, e) => (m === null || e.t < m ? e.t : m), null);
   }
-  return changes.map((ch) => {
+  return changes.map((ch) => (bad.has(ch) ? null : guard(ch, () => measureOne(ch)))); 
+
+  function measureOne(ch) {
     const sp = specs.find((x) => x.ch === ch);
     const ts = changeTime(ch);
     let before = null, after = null;
@@ -778,7 +791,7 @@ function measureGroup(project, changes, now, scope) {
       ...(ch.source === 'git' ? { commit: ch.commit, commits: ch.commits, edits: ch.edits, session: ch.session, paths: ch.paths,
         note: ch.note || (v === 'external' ? ch.launcher : null) } : {}),
     };
-  });
+  }
 }
 
 // ------------------------------------------------------------------ CLI

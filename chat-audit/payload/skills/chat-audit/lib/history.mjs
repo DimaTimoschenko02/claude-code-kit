@@ -222,15 +222,9 @@ function measureEffects(ledger, rows, now) {
   const effects = new Map(), errors = new Map();
   if (!ids.length) return { effects, errors };
   const project = path.resolve(path.dirname(ledger), '../../..');
-  try {
-    for (const e of measure({ project, ledger, ids, now, git: false })) if (e) effects.set(e.id, e);
-  } catch (error) {
-    // One bad line (an unknown metric, a broken regex) must not hide the whole history: measure one by one.
-    for (const id of ids) {
-      try { const [e] = measure({ project, ledger, ids: [id], now, git: false }); if (e) effects.set(id, e); }
-      catch (inner) { errors.set(id, inner.message); }
-    }
-  }
+  // One pass over the transcripts for every change; a bad line lands in `errors` (re-measuring one by one meant one full
+  // transcript scan per change: 99 scans, ~45 min on the Knigomania ledger).
+  for (const e of measure({ project, ledger, ids, now, git: false, errors })) if (e) effects.set(e.id, e);
   return { effects, errors };
 }
 

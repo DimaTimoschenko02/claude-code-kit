@@ -20,3 +20,21 @@ test('a note built from a fuller ledger is not overwritten by a shorter one', ()
   assert.equal(isStale('', short), false);
   assert.equal(isStale(short, short), false);
 });
+
+test('one bad ledger line is reported by id and does not cost a rescan or hide the others', async () => {
+  const fs = await import('node:fs'), os = await import('node:os'), path = await import('node:path');
+  const { measure } = await import('./effect.mjs');
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'effect-err-'));
+  const ledger = path.join(dir, 'ledger.jsonl');
+  const base = { type: 'change', ts: '2026-11-01T00:00:00Z', kind: 'rule', class: 'c', scope: 'project' };
+  fs.writeFileSync(ledger, [
+    { ...base, id: 'C-1', signal: { src: 'metric:no-such-metric', want: 'down' } },
+    { ...base, id: 'C-2', signal: { src: 'metric:main-context-p50', want: 'down' } },
+  ].map((r) => JSON.stringify(r)).join('\n') + '\n');
+  const errors = new Map();
+  const rows = measure({ project: dir, ledger, ids: ['C-1', 'C-2'], git: false, errors });
+  assert.match(errors.get('C-1'), /unknown metric/);
+  assert.equal(rows[0], null);
+  assert.equal(rows[1].id, 'C-2');
+  assert.throws(() => measure({ project: dir, ledger, ids: ['C-1'], git: false }), /unknown metric/);
+});
