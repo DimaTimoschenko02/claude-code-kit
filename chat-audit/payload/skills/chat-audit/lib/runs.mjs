@@ -218,8 +218,30 @@ function history(paths, options, registry, now) {
       now: now.getTime(), measureEffects: !options['no-measure'],
     });
     const lost = result.unlensed ? `; ${result.unlensed} ledger line(s) without lens, in «без линзы»` : '';
-    console.log(`history ${project}: ${result.written.length} note(s)${result.removed.length ? `, ${result.removed.length} removed` : ''}${lost}`);
+    const kept = result.kept?.length ? `; ${result.kept.length} kept (this ledger is shorter than the note's)` : '';
+    console.log(`history ${project}: ${result.written.length} note(s)${result.removed.length ? `, ${result.removed.length} removed` : ''}${kept}${lost}`);
   }
+}
+
+/**
+ * One refresh at a time per vault: it measures every change over all transcripts (minutes, ~0.3 GB), and a second
+ * copy on a loaded machine is what earlyoom ends. A live holder means the work is being done: exit quietly.
+ */
+function takeLock(root) {
+  const file = join(root, STATE_DIR, 'refresh.lock');
+  mkdirSync(dirname(file), { recursive: true });
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try { writeFileSync(file, String(process.pid), { flag: 'wx' }); return file; }
+    catch (error) {
+      if (error.code !== 'EEXIST') throw error;
+      const holder = Number(readOptional(file));
+      let alive = holder > 0;
+      if (alive) { try { process.kill(holder, 0); } catch (e) { alive = e.code === 'EPERM'; } }
+      if (alive) return null;
+      rmSync(file, { force: true });
+    }
+  }
+  return null;
 }
 
 function main([command, ...args]) {
@@ -233,8 +255,12 @@ function main([command, ...args]) {
   const historyOptions = { project: { type: 'string' }, ledger: { type: 'string' }, 'no-measure': { type: 'boolean' } };
   if (command === 'refresh') {
     const values = parseArgs({ args, options: historyOptions }).values;
-    refresh(paths, now.toISOString().slice(0, 10));
-    return history(paths, values, null, now);
+    const lock = takeLock(root);
+    if (!lock) return console.error('runs.mjs: another refresh is running — skipped');
+    try {
+      refresh(paths, now.toISOString().slice(0, 10));
+      return history(paths, values, null, now);
+    } finally { rmSync(lock, { force: true }); }
   }
   if (command !== 'record') throw new Error(USAGE);
   const options = Object.fromEntries(['audit', 'items', 'lenses', 'report'].map(name => [name, { type: 'string' }]));

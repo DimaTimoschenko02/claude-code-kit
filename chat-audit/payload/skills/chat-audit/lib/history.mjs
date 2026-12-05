@@ -194,7 +194,8 @@ export function renderNote({ project, lens, title, h, today, created, revision }
     .sort((a, b) => Date.parse(a.ts) - Date.parse(b.ts) || a.order - b.order);
   return [
     '---', 'kind: note', 'topic: ["[[chat-audit]]"]', `created: ${created}`,
-    `description: История линзы ${lens} чат-аудита в проекте ${project}: что находили, что меняли, сработало ли, что вернулось.`,
+    // Always a quoted scalar: the text holds ": ", which YAML reads as a nested mapping when unquoted (lint: colon).
+    `description: ${JSON.stringify(`История линзы ${lens} чат-аудита в проекте ${project}: что находили, что меняли, сработало ли, что вернулось.`)}`,
     '---', '', `# ${project} · ${lens}${title ? ` — ${title}` : ''}`, '', MARK, `<!-- source revision: ${revision} -->`, '',
     `На ${today} (UTC). ${plural(h.findings.length, 'находка', 'находки', 'находок')}, `
       + `${plural(h.changes.length, 'правка', 'правки', 'правок')}`
@@ -237,6 +238,17 @@ function measureEffects(ledger, rows, now) {
  * Regenerate every history note of one project from its ledger. Notes for lenses no longer in the ledger are removed
  * (only generated ones). Returns {written, removed, unlensed}.
  */
+const COUNTS = /(\d+) наход[а-я]*, (\d+) прав(?:к|ок)/;
+
+/**
+ * The note on disk was built from a fuller ledger than this machine has (a clone behind origin, a laptop-only ledger):
+ * rewriting it would delete findings and changes. Counts come from the note's own summary line.
+ */
+export function isStale(current, next) {
+  const had = COUNTS.exec(current), now = COUNTS.exec(next);
+  return Boolean(had && now && (Number(had[1]) > Number(now[1]) || Number(had[2]) > Number(now[2])));
+}
+
 export function refreshHistory({ root, notesDir, project, ledger, titles = new Map(), today, now = Date.now(), measureEffects: doMeasure = true }) {
   const raw = fs.readFileSync(ledger, 'utf8');
   const rows = readLedger(ledger).filter(Boolean);
@@ -246,22 +258,24 @@ export function refreshHistory({ root, notesDir, project, ledger, titles = new M
   const dir = path.join(root, notesDir, 'history', project);
   fs.mkdirSync(dir, { recursive: true });
   const revision = createHash('sha256').update(raw.replaceAll('\r\n', '\n')).digest('hex');
-  const written = [];
+  const written = [], kept = [];
   for (const [lens, h] of byLens) {
     const file = path.join(dir, lensFile(lens));
     let current = '';
     try { current = fs.readFileSync(file, 'utf8'); } catch { /* new note */ }
     const created = /^created: (\d{4}-\d\d-\d\d)$/m.exec(current.replaceAll('\r\n', '\n'))?.[1] ?? today;
     const next = renderNote({ project, lens, title: titles.get(lens) || '', h, today, created, revision });
-    if (current.replaceAll('\r\n', '\n') !== next) replaceFile(file, next);
+    if (isStale(current, next)) kept.push(file);
+    else if (current.replaceAll('\r\n', '\n') !== next) replaceFile(file, next);
     written.push(file);
   }
   const removed = [];
-  for (const name of fs.readdirSync(dir)) {
+  // A ledger that lost lines makes every lens look gone; with any note kept the ledger is not trusted to delete either.
+  if (!kept.length) for (const name of fs.readdirSync(dir)) {
     const file = path.join(dir, name);
     if (!name.endsWith('.md') || written.includes(file)) continue;
     if (fs.readFileSync(file, 'utf8').includes(MARK)) { fs.rmSync(file); removed.push(file); }
   }
   const unlensed = rows.filter((r) => r.lens == null || r.lens === '').length;
-  return { written, removed, unlensed };
+  return { written, removed, unlensed, kept };
 }
