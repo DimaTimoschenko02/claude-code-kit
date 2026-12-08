@@ -1,6 +1,6 @@
 import type { EngineInterface as Engine, Register } from 'claude-code'
 
-import { codexFix, codexReason, launcherReason, launchesCodexExec, launchesCodexWork, parseCatalog } from './codex'
+import { briefSource, codexFix, hasRoleLine, resolveBriefPath, codexReason, launcherReason, launchesCodexExec, launchesCodexWork, parseCatalog, ROLE_NOTE } from './codex'
 import { agentsJsonModel, claudeLaunches, fableReason, isFable, settingsFable, type Launch } from './fable'
 import { codexState, DAYS_MAX, FILES_MAX, limitDecision, limitTrigger, parseTail, TAIL_BYTES, TAIL_MORE_BYTES, type CodexState } from './limit'
 import { preferenceText, readPriority } from './priority'
@@ -356,6 +356,30 @@ async function commandText($: Engine): Promise<string> {
   ].join('\n')
 }
 
+/** The brief file's head read for its role line: the role goes first, so a long brief needs no more. */
+const BRIEF_HEAD = 8192
+
+/** Whether the launch's brief, inline or in a file it names, is seen and has no `role:` line; unseen is no. */
+async function briefLacks($: Engine, command: string): Promise<boolean> {
+  const src = briefSource(command)
+  if (src === null) return false
+  if (src.kind === 'inline') return true
+  const [home, cwd] = await Promise.all([homeDir($), $.session.cwd().catch(() => '')])
+  if (!home || !cwd) return false
+  // `$.env.get` takes a literal name: the job folder is the one briefs live under; any other variable stays unknown
+  const env = new Map<string, string>()
+  const job = await $.env.get('CLAUDE_JOB_DIR').catch(() => undefined)
+  if (job) env.set('CLAUDE_JOB_DIR', job.replace(/\\/g, '/'))
+  const path = resolveBriefPath(src.path, command, src.at, env, home, cwd)
+  if (path === null) return false
+  // a brief that is not there (yet) is not judged
+  const head = await $.fs.read(path, { offset: 0, length: BRIEF_HEAD }).catch(() => null)
+  return head !== null && !hasRoleLine(head)
+}
+
+/** Sessions already told to name a Codex run's role (module memory: a reload may remind once more). */
+const roleNoted = new Set<string>()
+
 export const register: Register = on => {
   on('session.start', async ($, e, next) => {
     const result = await next(e)
@@ -454,7 +478,23 @@ export const register: Register = on => {
     } catch (err) {
       debug($, `codex check skipped: ${String(err)}`)
     }
-    if (!fix) return next(e)
+    if (!fix) {
+      // A brief the launch shows without a `role:` line: the run passes, and once per session the model reads why the
+      // next brief should name its role. Never a block: the run is good work, only its journal would miss.
+      let lacks = false
+      try {
+        lacks = await briefLacks($, e.command)
+      } catch (err) {
+        debug($, `codex role check skipped: ${String(err)}`)
+      }
+      const r = await next(e)
+      if (!lacks || r.deny !== undefined || r.isError) return r
+      const sid = await $.session.id().catch(() => '?')
+      if (roleNoted.has(sid)) return r
+      roleNoted.add(sid)
+      await record($, 'codex-role', null, 'hint', e.command)
+      return { ...r, context: [...(r.context ?? []), ROLE_NOTE] }
+    }
     const check = [fix.problems.length > 0 ? 'codex-sandbox' : '', fix.models.length > 0 ? 'codex-model' : ''].filter(Boolean).join('+')
     await record($, check, null, 'deny', e.command)
     return { deny: codexReason(fix) }

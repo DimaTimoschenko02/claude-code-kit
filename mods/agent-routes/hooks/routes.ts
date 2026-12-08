@@ -48,6 +48,7 @@ export const GENERAL_RULES = [
   '- Встроенные (`general-purpose`, `Explore`, `Plan`, `claude`) и агенты без `model:` во frontmatter — с `model: "sonnet"` в вызове (лёгкий поиск — `"haiku"`), Opus — с `escalate:`.',
   '- `general-purpose` и `claude` — последний вариант: сначала типизированный агент из списка инструмента Agent, чьё описание подходит под работу.',
   '- Codex — всегда `-s danger-full-access`.',
+  '- Бриф `codex exec` — с первой строки `role: <роль>`: роль из `.codex/agents/` или агент проекта под эту работу (`pricehub-coder`, `karts-coder`), реализация спеки без своей роли — `sol-coder`.',
 ]
 
 /** One line, bounded: newlines and runs of spaces folded, a table pipe escaped. */

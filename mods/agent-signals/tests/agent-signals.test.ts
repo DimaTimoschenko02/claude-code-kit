@@ -1,7 +1,7 @@
 import type { ModelCompleteInput, ModelCompleteResult, On, SessionMessage, ToolUseSummary } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
-import { MAX_ATTEMPTS, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
+import { MAX_ATTEMPTS, checkLinesOf, checkSummary, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
 
 const HOME = '/home/fake'
 const PROJECTS = `${HOME}/proj`
@@ -647,6 +647,63 @@ describe('record v2: what code puts in the entry', () => {
     w.messages.push(owner('ок'), said('Дальше.'))
     await reply($, w)
     expect(journal(w, 'karts-reviewer')).toContain('- определение: 1a2b3c4')
+  })
+})
+
+describe('report-check\'s verdict in the window', () => {
+  const RC_LOG = `${HOME}/.claude/state/report-check/log.jsonl`
+  const line = (o: Record<string, unknown>): string => JSON.stringify({ session: SID, agent: 'karts-reviewer', via: 'handback', len: 10, ...o })
+  const BOUNCE = [
+    line({ ts: '2026-12-08T10:00:00.000Z', agentId: 'a1', phase: 'first', rule: 'stub', kind: 'wait', bounced: true, lines: ['Жду «завершения» фона.'] }),
+    line({ ts: '2026-12-08T10:01:00.000Z', agentId: 'a1', phase: 'second', rule: 'stub', kind: null, bounced: false, fixed: true }),
+    line({ ts: '2026-12-08T10:02:00.000Z', agentId: 'zz', phase: 'first', rule: 'unchecked', kind: 'unchecked', bounced: true }),
+    '{"half-written',
+  ].join('\n')
+
+  test('pure: a bounce paired with its second report; other agents and broken lines ignored', () => {
+    const lines = checkLinesOf(BOUNCE, new Set(['a1']))
+    expect(lines.length).toBe(2)
+    expect(checkSummary(lines, 'a1')).toBe('проверка отчёта (report-check): вернула отчёт агенту 1 раз(а) — stub (wait): «Жду "завершения" фона.»; второй отчёт исправил: да')
+    expect(checkSummary(lines, null)).toBeUndefined()
+    expect(checkSummary(lines, 'a2')).toBeUndefined()
+  })
+
+  test('pure: not fixed, no second report, a clean pass, a finding someone else bounced', () => {
+    const at = (ts: string, o: Record<string, unknown>) => checkLinesOf(line({ ts, agentId: 'b', ...o }), new Set(['b']))
+    const first = at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: 'unchecked', kind: 'unchecked', bounced: true, lines: ['- Крон не проверял.'] })
+    const notFixed = [...first, ...at('2026-12-08T10:03:00.000Z', { phase: 'second', rule: 'unchecked', kind: 'unchecked', bounced: false, fixed: false })]
+    expect(checkSummary(notFixed, 'b')).toContain('unchecked (unchecked): «- Крон не проверял.»; второй отчёт исправил: нет')
+    expect(checkSummary(first, 'b')).toContain('второй отчёт исправил: не видно (второго отчёта нет)')
+    expect(checkSummary(at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: null, kind: null, bounced: false }), 'b')).toBe('проверка отчёта (report-check): отчёт прошёл без нарушений')
+    expect(checkSummary(at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: 'stub', kind: 'wait', bounced: false }), 'b')).toContain('нашла stub, но не возвращала')
+  })
+
+  test('the catcher gets the bounce of the call\'s agent in its window, and the rule how to judge it', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.files.set(RC_LOG, BOUNCE)
+    await start($)
+    syncExchange(w)
+    await reply($, w)
+    w.messages.push(owner('ок'), said('Дальше.'))
+    await reply($, w)
+    const blocks = w.calls[0]?.promptBlocks ?? []
+    expect(blocks.at(-1)?.text).toContain('- «ок»\nпроверка отчёта (report-check): вернула отчёт агенту 1 раз(а) — stub (wait)')
+    expect(blocks.at(-1)?.text).not.toContain('unchecked')
+    const steady = blocks[0]?.text ?? ''
+    expect(steady).toContain('второй отчёт исправил нарушение полностью — не выше «частично»')
+    expect(steady).toContain('не исправил или второго отчёта не видно — «промах»')
+    expect(steady).toContain('Класс правила впиши в урок определению только тогда, когда\nвторой отчёт всё ещё его нарушал')
+  })
+
+  test('no report-check log: the window has no check line and the run goes on', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    syncExchange(w)
+    await reply($, w)
+    w.messages.push(owner('ок'), said('Дальше.'))
+    await reply($, w)
+    expect(w.calls[0]?.promptBlocks?.at(-1)?.text).not.toContain('проверка отчёта')
+    expect(journal(w, 'karts-reviewer')).toContain('- реакция: принял')
   })
 })
 

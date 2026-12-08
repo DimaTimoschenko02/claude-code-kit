@@ -363,6 +363,105 @@ export function launchesCodexExec(command: string): boolean {
   return segments(text).some(words => execOf(words) !== null)
 }
 
+/** A `role: <name>` line as the nightly reader takes it, at a line's start or right after an inline brief's quote. */
+const ROLE_LINE = /(?:(?:^|\n)[ \t]*["']?|\s\$?["'])role:[ \t]*[a-z][a-z0-9_-]{0,79}[ \t]*(?:\r?\n|["']|$)/
+
+/** An inline brief shorter than this is a probe (`codex exec "p"`), not work worth a role. */
+const BRIEF_MIN = 20
+
+/** Whether a brief's text names its role as the nightly reader reads it. */
+export const hasRoleLine = (brief: string): boolean => /^[ \t]*role:[ \t]*[a-z][a-z0-9_-]{0,79}[ \t]*$/m.test(brief)
+
+/**
+ * Where a `codex exec` launch's brief is, as far as the command shows: `inline` (an argument, or a heredoc on the
+ * launch's line) with whether it lacks a `role:` line, or `file` with the path as written (`< path`, `"$(cat path)"`).
+ * Null for what cannot be judged: no launch, a variable or a pipe as the brief, `codex exec resume|review`, a probe
+ * shorter than BRIEF_MIN, or a role line anywhere in the command.
+ */
+export type BriefSource = { kind: 'inline'; lacks: true } | { kind: 'file'; path: string; at: number } | null
+
+const PATH_WORD = `("[^"]+"|'[^']+'|[^\\s;&|)<>]+)`
+const unquote = (w: string): string => w.replace(/^(["'])(.*)\1$/s, '$2')
+
+export function briefSource(command: string): BriefSource {
+  if (!command.includes('codex')) return null
+  const text = command.length > MAX_SCAN ? command.slice(0, MAX_SCAN) : command
+  if (ROLE_LINE.test(text)) return null
+  for (const words of segments(text)) {
+    const found = execOf(words)
+    if (!found) continue
+    const { args, execAt } = found
+    let prompt: string | null = null
+    for (let i = execAt + 1; i < args.length; i += 1) {
+      const v = args[i]!.value
+      // a redirect ends the arguments: `< file`, `2>&1`, `> out`
+      if (/^\d*[<>]/.test(v)) break
+      if (v.startsWith('-') && v !== '-') {
+        if (VALUE_FLAGS.has(v)) i += 1
+        continue
+      }
+      prompt = v
+      break
+    }
+    if (prompt === 'resume' || prompt === 'review') return null
+    const head = words[0]!.start
+    const eol = text.indexOf('\n', head)
+    const line = text.slice(head, eol < 0 ? text.length : eol)
+    if (prompt !== null && prompt !== '-') {
+      const cat = new RegExp(`^\\$\\(cat\\s+${PATH_WORD}\\s*\\)$`).exec(prompt.trim())
+      if (cat) return { kind: 'file', path: unquote(cat[1]!), at: head }
+      if (!/[$`]/.test(prompt) && prompt.length >= BRIEF_MIN) return { kind: 'inline', lacks: true }
+      return null
+    }
+    // the brief comes on stdin: a heredoc or a file on the launch's own line; a pipe into it is not seen
+    if (/\|\s*$/.test(text.slice(text.lastIndexOf('\n', head) + 1, head))) return null
+    if (/<<-?\s*['"]?[A-Za-z_]\w*/.test(line)) return { kind: 'inline', lacks: true }
+    const redirect = new RegExp(`(?:^|\\s)<\\s*${PATH_WORD}`).exec(line)
+    if (redirect) return { kind: 'file', path: unquote(redirect[1]!), at: head }
+    return null
+  }
+  return null
+}
+
+/**
+ * A brief path as written, made absolute: `~/`, `$VAR`/`${VAR}` from an assignment earlier in the command (`J=…`) or
+ * the environment, a relative path against the last `cd <dir>` before the launch or else the session's folder. Null
+ * when any part stays unknown (then nothing is judged), or for `/dev/null`.
+ */
+export function resolveBriefPath(raw: string, command: string, at: number, env: ReadonlyMap<string, string>, home: string, cwd: string): string | null {
+  const before = command.slice(0, at)
+  // a file the same command writes before the launch holds what the hook cannot read yet
+  if (before.includes(raw)) return null
+  const assigned = new Map<string, string>()
+  for (const m of before.matchAll(/(?:^|[\s;&(])([A-Za-z_]\w*)=("[^"]*"|'[^']*'|[^\s;&|)]+)/g)) assigned.set(m[1]!, unquote(m[2]!))
+  let unknown = false
+  const expand = (p: string, depth = 0): string =>
+    p.replace(/^~(?=\/|$)/, home).replace(/\$\{?([A-Za-z_]\w*)\}?/g, (_m, name: string) => {
+      const v = assigned.get(name) ?? env.get(name)
+      if (v === undefined || depth > 3 || /[`(]/.test(v)) {
+        unknown = true
+        return ''
+      }
+      return expand(v, depth + 1)
+    })
+  let path = expand(raw)
+  if (unknown || path === '' || path === '/dev/null') return null
+  if (!path.startsWith('/')) {
+    const cds = [...before.matchAll(new RegExp(`(?:^|[\\s;&(])cd\\s+${PATH_WORD}`, 'g'))]
+    const dir = cds.length === 0 ? cwd : expand(unquote(cds.at(-1)![1]!))
+    if (unknown || !dir.startsWith('/')) return null
+    path = `${dir.replace(/\/+$/, '')}/${path}`
+  }
+  return path
+}
+
+/** The one-time note after a launch whose brief has no `role:` line. */
+export const ROLE_NOTE = [
+  'agent-routes (a mod the owner installed): в брифе этого `codex exec` нет строки `role: <роль>`, и ночной ридер запишет',
+  'прогон в codex-unknown. Следующий бриф начинай с неё: роль из `.codex/agents/` или агент проекта под эту работу',
+  '(`pricehub-coder`, `karts-coder`), реализация спеки без своей роли — `sol-coder`. Напоминание одно на сессию.',
+].join(' ')
+
 /** Project launchers, including when called via a shell or Node. A mention in grep/echo is data. */
 export function launchesCodexWork(command: string): boolean {
   if (!/codex|sol-|\bcx\b/i.test(command)) return false

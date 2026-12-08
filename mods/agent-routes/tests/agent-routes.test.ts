@@ -415,6 +415,44 @@ test('a codex exec launch without full access is denied with the fixed command; 
   expect(w.calls.length).toBe(3)
 })
 
+// ---- Bash: codex exec brief without a role line ----
+
+test('a codex exec brief without `role:` runs, and the session is reminded once; with the role, or after the first, nothing', async ($, on) => {
+  const w = world(on)
+  const brief = 'Implement docs/specs/07.md section 3 and run the gate.'
+  const first = await bash($, `codex exec -s danger-full-access "${brief}"`)
+  expect(first.deny).toBe(undefined)
+  expect(notes(first)).toEqual([expect.stringContaining('нет строки `role: <роль>`')])
+  expect(notes(first)[0]).toContain('`sol-coder`')
+  expect(first.context).toContain('from below')
+  expect(notes(await bash($, `codex exec -s danger-full-access "${brief} Again."`))).toEqual([])
+  expect(w.calls.length).toBe(2)
+  expect(journal(w).map(l => [l.check, l.action])).toEqual([['codex-role', 'hint']])
+})
+
+test('a brief with its role line gets no reminder', async ($, on) => {
+  world(on)
+  const r = await bash($, "codex exec -s danger-full-access - <<'EOF'\nrole: karts-coder\nImplement the wheel step change and run the gate.\nEOF")
+  expect(notes(r)).toEqual([])
+})
+
+test('a brief file without `role:` gets the reminder; one with it, or one that is not there, does not', async ($, on) => {
+  const w = world(on)
+  w.files.set(`${HOME}/briefs/ok.md`, 'role: karts-coder\nImplement the wheel step.')
+  w.files.set(`${HOME}/briefs/bare.md`, 'Implement the wheel step.')
+  expect(notes(await bash($, 'codex exec -s danger-full-access - < ~/briefs/ok.md'))).toEqual([])
+  expect(notes(await bash($, 'codex exec -s danger-full-access - < ~/briefs/missing.md'))).toEqual([])
+  expect(notes(await bash($, 'B=~/briefs && codex exec -s danger-full-access "$(cat $B/bare.md)"'))[0]).toContain('нет строки `role: <роль>`')
+})
+
+test('the routing text tells how to start a codex exec brief', async ($, on) => {
+  world(on)
+  await start($)
+  const r = await $.prompt.compose(COMPOSE)
+  const own = r.sections.find(x => x.id.startsWith('agent-routes'))
+  expect(own?.text).toContain('Бриф `codex exec` — с первой строки `role: <роль>`')
+})
+
 // ---- Bash: codex model, the newest of its family in the Codex catalog ----
 
 const CATALOG = JSON.stringify({

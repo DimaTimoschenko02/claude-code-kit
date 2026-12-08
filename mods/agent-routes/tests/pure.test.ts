@@ -1,6 +1,6 @@
-import { expect, test } from 'claude-code/testing'
+import { describe, expect, test } from 'claude-code/testing'
 
-import { codexFix, codexReason, launcherReason, launchesCodexExec, newestOf, parseCatalog } from '../hooks/codex'
+import { briefSource, codexFix, hasRoleLine, resolveBriefPath, codexReason, launcherReason, launchesCodexExec, newestOf, parseCatalog } from '../hooks/codex'
 import { countByCheck, decideAgent, parseAgent, parseRoutes, promptSection, shortLine, type AgentDef, type Routes } from '../hooks/routes'
 
 const KARTS = JSON.stringify({
@@ -388,4 +388,58 @@ test('keepModelAtLimit is an optional boolean on a route, kept only when present
   expect(one({ keepModelAtLimit: true })).toEqual({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true, keepModelAtLimit: true }], notes: [] })
   expect('error' in one({ keepModelAtLimit: 'yes' })).toBe(true)
   expect(one({})).toEqual({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true }], notes: [] })
+})
+
+// ---- codex exec: the brief's role line ----
+
+describe('briefSource: where a codex exec brief is, and whether the command shows it without a role', () => {
+  const BRIEF = 'Implement docs/specs/07.md section 3 and run the gate.'
+  test('an inline brief or a heredoc without a role line', () => {
+    expect(briefSource(`codex exec -s danger-full-access "${BRIEF}"`)).toEqual({ kind: 'inline', lacks: true })
+    expect(briefSource(`cd /home/fake/p && codex exec -s danger-full-access -m gpt-6.2-sol - <<'EOF'\n${BRIEF}\nEOF`)).toEqual({ kind: 'inline', lacks: true })
+  })
+  test('a role line at the brief\'s head, inline or in a heredoc: nothing to judge', () => {
+    expect(briefSource(`codex exec -s danger-full-access "role: pricehub-coder\n${BRIEF}"`)).toBeNull()
+    expect(briefSource(`codex exec -s danger-full-access - <<'EOF'\nrole: sol-coder\n${BRIEF}\nEOF`)).toBeNull()
+  })
+  test('a brief in a file: its path as written', () => {
+    expect(briefSource('codex exec -s danger-full-access - < /home/fake/brief.md')).toMatchObject({ kind: 'file', path: '/home/fake/brief.md' })
+    expect(briefSource('J=/home/fake/j && timeout 600 codex exec -s danger-full-access -o "$J/out.md" < "$J/brief one.md"')).toMatchObject({ kind: 'file', path: '$J/brief one.md' })
+    expect(briefSource('codex exec -s danger-full-access "$(cat ~/briefs/b.md)"')).toMatchObject({ kind: 'file', path: '~/briefs/b.md' })
+  })
+  test('what the command does not show is not judged', () => {
+    expect(briefSource('cat /home/fake/brief.md | codex exec -s danger-full-access -')).toBeNull()
+    expect(briefSource('codex exec -s danger-full-access "$BRIEF"')).toBeNull()
+    expect(briefSource('codex exec resume --last "go on with the same task please"')).toBeNull()
+    expect(briefSource('codex exec -s danger-full-access "p"')).toBeNull()
+    expect(briefSource(`grep -n 'codex exec' notes.md`)).toBeNull()
+    expect(briefSource(`cat > job.sh <<'EOF'\ncodex exec "${BRIEF}"\nEOF`)).toBeNull()
+  })
+  test('hasRoleLine reads the brief as the nightly reader does', () => {
+    expect(hasRoleLine('role: karts-coder\nDo it.')).toBe(true)
+    expect(hasRoleLine('Do it.\nrole: Karts Coder')).toBe(false)
+    expect(hasRoleLine('Do it with the role: karts-coder')).toBe(false)
+  })
+})
+
+describe('resolveBriefPath: only a path every part of which is known', () => {
+  const env = new Map([['CLAUDE_JOB_DIR', '/home/fake/.claude/jobs/ab12']])
+  const at = (cmd: string) => cmd.indexOf('codex')
+  test('~, an assignment before the launch, the environment, a cd, the session folder', () => {
+    let cmd = 'J=/home/fake/j && codex exec - < "$J/b.md"'
+    expect(resolveBriefPath('$J/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/p')).toBe('/home/fake/j/b.md')
+    cmd = 'codex exec - < $CLAUDE_JOB_DIR/tmp/b.md'
+    expect(resolveBriefPath('$CLAUDE_JOB_DIR/tmp/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/p')).toBe('/home/fake/.claude/jobs/ab12/tmp/b.md')
+    cmd = 'cd ~/proj/x && codex exec - < briefs/b.md'
+    expect(resolveBriefPath('briefs/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/p')).toBe('/home/fake/proj/x/briefs/b.md')
+    cmd = 'codex exec - < "01 projects/b.md"'
+    expect(resolveBriefPath('01 projects/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/mind')).toBe('/home/fake/mind/01 projects/b.md')
+  })
+  test('an unknown variable, a file the same command writes, /dev/null: null', () => {
+    let cmd = 'codex exec - < "$NOPE/b.md"'
+    expect(resolveBriefPath('$NOPE/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/p')).toBeNull()
+    cmd = "cat > /home/fake/b.md <<'EOF'\nx\nEOF\ncodex exec - < /home/fake/b.md"
+    expect(resolveBriefPath('/home/fake/b.md', cmd, at(cmd), env, '/home/fake', '/home/fake/p')).toBeNull()
+    expect(resolveBriefPath('/dev/null', 'codex exec "x" < /dev/null', 0, env, '/home/fake', '/home/fake/p')).toBeNull()
+  })
 })

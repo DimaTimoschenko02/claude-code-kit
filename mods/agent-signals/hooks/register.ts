@@ -26,6 +26,8 @@ import {
   agentNamesIn,
   basename,
   catcherPrompt,
+  checkLinesOf,
+  checkSummary,
   costLine,
   dirname,
   entryText,
@@ -278,6 +280,30 @@ async function logLine($: EngineInterface, c: Config, line: string): Promise<voi
 
 // --- one run -----------------------------------------------------------------------------------------------------------
 
+/** report-check's log, at most its newest bytes: a bounce of these runs is recent. */
+const CHECK_LOG_TAIL = 1_048_576
+
+/** By window key, the line report-check's log gives each window of the batch; empty when the log is absent. */
+async function reportChecks($: EngineInterface, c: Config, batch: readonly OutcomeWindow[]): Promise<Map<string, string>> {
+  const out = new Map<string, string>()
+  const ids = new Set(batch.map(w => w.agentId).filter((id): id is string => id !== null))
+  if (ids.size === 0) return out
+  try {
+    const path = `${c.home}/.claude/state/report-check/log.jsonl`
+    if (!(await $.fs.exists(path))) return out
+    const size = (await $.fs.stat(path)).size
+    const text = size <= CHECK_LOG_TAIL ? await $.fs.read(path) : (await $.fs.read(path, { offset: size - CHECK_LOG_TAIL, length: CHECK_LOG_TAIL })).replace(/^[^\n]*\n/, '')
+    const lines = checkLinesOf(text, ids)
+    for (const w of batch) {
+      const line = checkSummary(lines, w.agentId)
+      if (line !== undefined) out.set(w.key, line)
+    }
+  } catch (err) {
+    $.ui.log(`agent-signals: report-check log not read: ${String(err)}`, { to: 'debug' })
+  }
+  return out
+}
+
 async function runOnce($: EngineInterface, c: Config): Promise<void> {
   // The reports first, then the rows: the call a report answers is in the transcript by the time it is read.
   const taken = { reports: [] as Report[], turnSeq: 0 }
@@ -312,10 +338,11 @@ async function runOnce($: EngineInterface, c: Config): Promise<void> {
   const batch: OutcomeWindow[] = []
   for (const w of pickBatch(closed))
     batch.push(w.agent.hash !== undefined ? w : { ...w, agent: { ...w.agent, hash: await definitionHash($, c, w.agent.definition) } })
+  const checks = await reportChecks($, c, batch)
   const r = await $.model.complete({
     model: CATCHER_MODEL,
     system: 'Ты пишешь записи журнала исходов агентов строго в заданной форме.',
-    prompt: catcherPrompt(batch),
+    prompt: catcherPrompt(batch, checks),
     maxTokens: maxTokensFor(batch.length),
     effort: 'low',
     timeoutMs: CATCHER_TIMEOUT_MS,
