@@ -33,6 +33,10 @@ import {
   failureReason,
   fallbackFields,
   folderFor,
+  foldWorktree,
+  hashFrom,
+  projectOfAgentsDir,
+  siblingRoots,
   isValidName,
   fromLastTurns,
   journalHead,
@@ -122,7 +126,27 @@ async function load($: EngineInterface): Promise<Config> {
 
 // --- agent definitions -----------------------------------------------------------------------------------------------
 
-/** The definition of `name` this session sees (its project's, nearest first, then the user's); null when none. */
+/** Where a path lands, every symlink followed; the path itself when it cannot be resolved. */
+async function realOf($: EngineInterface, path: string): Promise<string> {
+  const st = await $.fs.stat(path, { resolve: true }).catch(() => null)
+  return toSlash(st?.realPath ?? path)
+}
+
+/** A definition's identity: its real file, a worktree's copy folded into the main checkout's file when that exists. */
+async function canonicalDef($: EngineInterface, path: string): Promise<string> {
+  const real = await realOf($, path)
+  const main = foldWorktree(real)
+  if (main === real) return real
+  return (await $.fs.exists(main)) ? realOf($, main) : real
+}
+
+/**
+ * The definition of `name` this session sees (its project's, nearest first, then the user's); null when none.
+ * One agent is one real file: a symlinked `.claude` and a worktree's copy are the main checkout's agent. Its folder
+ * gets the project's prefix only when another project, or the user, defines the same name in a different real file;
+ * the prefix is the project that holds the agents folder (a definition that is itself a link into a shared kit keeps
+ * the project that links it).
+ */
 async function resolveAgent($: EngineInterface, c: Config, name: string): Promise<AgentRef | null> {
   const hit = refs.get(name)
   if (hit !== undefined) return hit
@@ -131,30 +155,45 @@ async function resolveAgent($: EngineInterface, c: Config, name: string): Promis
   for (const dir of projectChain(c.root, c.home)) {
     const def = `${dir}/.claude/agents/${name}.md`
     if (!(await $.fs.exists(def))) continue
-    const own = mainProject(dir)
-    const collides = await definedBySibling($, own, name)
-    found = { name, folder: folderFor(name, own, collides), project, definition: tildePath(def, c.home) }
+    const real = await canonicalDef($, def)
+    const own = projectOfAgentsDir(await realOf($, `${dir}/.claude/agents`))
+    const collides = await definedElsewhere($, c, name, own, real)
+    found = { name, folder: folderFor(name, own, collides), project, definition: tildePath(real, c.home) }
     break
   }
   if (found === null) {
     const def = `${c.home}/.claude/agents/${name}.md`
-    if (await $.fs.exists(def)) found = { name, folder: name, project, definition: tildePath(def, c.home) }
+    if (await $.fs.exists(def)) found = { name, folder: name, project, definition: tildePath(await canonicalDef($, def), c.home) }
   }
   refs.set(name, found)
   return found
 }
 
-/** Another project beside this one (a sibling folder) defines an agent of the same name. */
-async function definedBySibling($: EngineInterface, projectDir: string, name: string): Promise<boolean> {
-  const parent = dirname(projectDir)
-  const entries = await $.fs.list(parent).catch(() => [])
-  for (const e of entries) {
-    if (e.kind === 'file') continue
-    const dir = `${parent}/${e.name}`
-    if (dir === projectDir) continue
-    if (await $.fs.exists(`${dir}/.claude/agents/${name}.md`)) return true
+/** Another real file defines `name`: the user's own, or another project's beside this one or beside any of its parents. */
+async function definedElsewhere($: EngineInterface, c: Config, name: string, projectDir: string, real: string): Promise<boolean> {
+  const user = `${c.home}/.claude/agents/${name}.md`
+  if ((await $.fs.exists(user)) && (await canonicalDef($, user)) !== real) return true
+  for (const parent of siblingRoots(projectDir, c.home)) {
+    const entries = await $.fs.list(parent).catch(() => [])
+    for (const e of entries) {
+      if ((e.kind === 'file' && !e.isLink) || e.name.startsWith('.')) continue
+      const def = `${parent}/${e.name}/.claude/agents/${name}.md`
+      if (!(await $.fs.exists(def))) continue
+      if ((await canonicalDef($, def)) !== real) return true
+    }
   }
   return false
+}
+
+/** The definition's last commit now (`git log -1 --format=%h -- <file>` beside the real file); `вне git` on any failure. */
+async function definitionHash($: EngineInterface, c: Config, definition: string): Promise<string> {
+  const path = expandHome(definition, c.home)
+  try {
+    const r = await $.process.run(['git', '-C', dirname(path), 'log', '-1', '--format=%h', '--', basename(path)], { timeoutMs: 5_000 })
+    return hashFrom(r.exitCode, r.stdout)
+  } catch {
+    return 'вне git'
+  }
 }
 
 // --- the state file --------------------------------------------------------------------------------------------------
@@ -253,7 +292,8 @@ async function runOnce($: EngineInterface, c: Config): Promise<void> {
   const known = new Map<string, AgentRef>()
   for (const n of names) {
     const ref = await resolveAgent($, c, n)
-    if (ref !== null) known.set(n, ref)
+    // the hash as the call is taken: a definition edited after the run must not be credited with it
+    if (ref !== null) known.set(n, { ...ref, hash: await definitionHash($, c, ref.definition) })
   }
   const t0 = await $.clock.now()
   // A restart counts turns from 0 again: then every turn this process ended is new.
@@ -268,7 +308,10 @@ async function runOnce($: EngineInterface, c: Config): Promise<void> {
   // Saved before the model call: a run that dies in it leaves the windows for the next one.
   await saveFile($, c, s)
 
-  const batch = pickBatch(closed)
+  // windows an older build saved carry no hash: theirs is taken now
+  const batch: OutcomeWindow[] = []
+  for (const w of pickBatch(closed))
+    batch.push(w.agent.hash !== undefined ? w : { ...w, agent: { ...w.agent, hash: await definitionHash($, c, w.agent.definition) } })
   const r = await $.model.complete({
     model: CATCHER_MODEL,
     system: 'Ты пишешь записи журнала исходов агентов строго в заданной форме.',

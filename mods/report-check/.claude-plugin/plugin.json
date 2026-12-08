@@ -1,0 +1,23 @@
+{
+  "name": "report-check",
+  "version": "0.1.0",
+  "author": {
+    "name": "Dima Timoschenko"
+  },
+  "description": "Checks a named subagent's final report before its caller gets it: a report that only waits for background work or points at text it does not carry, and a reader's «не проверял» without the error that stopped it, send the agent back once with the reason; every check goes to a JSONL log (/report-check)",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "readers": {
+      "type": "string",
+      "title": "Reader agents",
+      "description": "Comma-separated names of the agents the «не проверял» rule applies to; `*` stands for any run of characters. Default: every name ending in `reader`.",
+      "default": "*reader"
+    },
+    "rules": {
+      "type": "string",
+      "title": "Rules on",
+      "description": "Comma-separated rules to apply: `stub` (a report that waits or only points), `unchecked` (a reader's unchecked places). Empty: the mod only logs nothing and bounces nothing.",
+      "default": "stub,unchecked"
+    }
+  }
+}

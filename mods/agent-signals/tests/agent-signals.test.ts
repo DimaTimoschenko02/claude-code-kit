@@ -1,7 +1,7 @@
 import type { ModelCompleteInput, ModelCompleteResult, On, SessionMessage, ToolUseSummary } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
-import { MAX_ATTEMPTS, headingTime, parseCatcherReply, userKind } from '../hooks/logic'
+import { MAX_ATTEMPTS, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
 
 const HOME = '/home/fake'
 const PROJECTS = `${HOME}/proj`
@@ -16,6 +16,10 @@ const USAGE = { input_tokens: 2400, output_tokens: 310, cache_read_input_tokens:
 
 type World = {
   files: Map<string, string>
+  /** Symbolic links, link path → target: `fs.stat` resolves them, `fs.exists`/`fs.read` follow them. */
+  links: Map<string, string>
+  /** The last commit of a real definition file, as `git log -1 --format=%h` prints it; absent: not in a repo. */
+  git: Map<string, string>
   messages: SessionMessage[]
   calls: ModelCompleteInput[]
   /** The catcher's answer to a call; default: a well-formed block per key the prompt names. */
@@ -26,8 +30,21 @@ type World = {
 
 const keysOf = (prompt: string): string[] => [...prompt.matchAll(/^### вызов (\S+)$/gm)].map(m => m[1] ?? '')
 const answered = (text: string): ModelCompleteResult => ({ isAnswered: true, text, usage: USAGE }) as ModelCompleteResult
-const wellFormed = (req: ModelCompleteInput): ModelCompleteResult =>
-  answered(keysOf(req.prompt).map(k => `=== ${k}\nзадача: ревью диффа ${k}\nисход: принято\nчто было: агент вернул вердикт, сессия закоммитила\nчего не хватило: —`).join('\n\n'))
+const block = (k: string, o: { reaction?: string; quality?: string; brief?: string; tool?: string } = {}): string =>
+  [
+    `=== ${k}`,
+    'тип: ревьюер',
+    `задача: ревью диффа ${k}`,
+    'вердикт агента: PASS',
+    `реакция: ${o.reaction ?? 'принял'}`,
+    `качество: ${o.quality ?? 'справился'}`,
+    'что было: агент вернул вердикт, сессия закоммитила',
+    `урок брифу: ${o.brief ?? '—'}`,
+    'урок определению: —',
+    `урок тулзе: ${o.tool ?? '—'}`,
+    'урок проекту: —',
+  ].join('\n')
+const wellFormed = (req: ModelCompleteInput): ModelCompleteResult => answered(keysOf(req.prompt).map(k => block(k)).join('\n\n'))
 
 const DEFS = [
   `${ROOT}/.claude/agents/karts-reviewer.md`,
@@ -36,9 +53,13 @@ const DEFS = [
   `${HOME}/.claude/agents/mod-builder.md`,
 ]
 
-function world(on: On): World {
+type WorldOpts = { root?: string; links?: Record<string, string>; defs?: readonly string[]; git?: Record<string, string> }
+
+function world(on: On, o: WorldOpts = {}): World {
   const w: World = {
-    files: new Map(DEFS.map(p => [p, '---\nname: x\n---\n'])),
+    files: new Map([...DEFS, ...(o.defs ?? [])].map(p => [p, '---\nname: x\n---\n'])),
+    links: new Map(Object.entries(o.links ?? {})),
+    git: new Map(Object.entries(o.git ?? { [`${ROOT}/.claude/agents/karts-reviewer.md`]: '1a2b3c4' })),
     messages: [],
     calls: [],
     reply: wellFormed,
@@ -46,8 +67,8 @@ function world(on: On): World {
     clock: mock.clock(on, { now: START }),
   }
   mock.env(on, { HOME })
-  on('session.root', () => ({ value: ROOT }))
-  on('session.cwd', () => ({ value: ROOT }))
+  on('session.root', () => ({ value: o.root ?? ROOT }))
+  on('session.cwd', () => ({ value: o.root ?? ROOT }))
   on('session.id', () => ({ value: SID }))
   on('session.messages', (_$, e) => {
     if (w.noTranscript) return { deny: '$.session.messages is not available' } as never
@@ -59,8 +80,23 @@ function world(on: On): World {
     return { value: e.last === undefined ? rows : rows.slice(-e.last) } as never
   })
   const isDir = (p: string): boolean => [...w.files.keys()].some(k => k.startsWith(`${p}/`))
-  on('fs.exists', (_$, e) => ({ value: w.files.has(e.path) || isDir(e.path) }))
-  on('fs.read', (_$, e) => (w.files.has(e.path) ? { value: w.files.get(e.path) as string } : { deny: `ENOENT ${e.path}` }))
+  /** Every link on the way followed, as realpath does. */
+  const real = (p: string): string => {
+    let cur = p
+    for (let i = 0; i < 10; i++) {
+      const hit = [...w.links.keys()].find(l => cur === l || cur.startsWith(`${l}/`))
+      if (hit === undefined) return cur
+      cur = `${w.links.get(hit)}${cur.slice(hit.length)}`
+    }
+    return cur
+  }
+  const exists = (p: string): boolean => w.files.has(real(p)) || isDir(real(p))
+  on('fs.exists', (_$, e) => ({ value: exists(e.path) }))
+  on('fs.stat', (_$, e) =>
+    exists(e.path)
+      ? ({ value: { kind: isDir(real(e.path)) ? 'dir' : 'file', size: 1, mtimeMs: START, isLink: w.links.has(e.path), ...(e.resolve ? { realPath: real(e.path) } : {}) } } as never)
+      : ({ deny: `stat failed: ENOENT` } as never))
+  on('fs.read', (_$, e) => (w.files.has(real(e.path)) ? { value: w.files.get(real(e.path)) as string } : { deny: `ENOENT ${e.path}` }))
   on('fs.write', (_$, e) => {
     w.files.set(e.path, e.text)
     return { value: undefined }
@@ -68,9 +104,20 @@ function world(on: On): World {
   on('fs.list', (_$, e) => {
     const names = new Set<string>()
     for (const k of w.files.keys()) if (k.startsWith(`${e.path}/`)) names.add(k.slice(e.path.length + 1).split('/')[0] ?? '')
-    return { value: [...names].map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: START, isLink: false })) } as never
+    const linked = [...w.links.keys()].filter(l => l.startsWith(`${e.path}/`) && !l.slice(e.path.length + 1).includes('/')).map(l => l.slice(e.path.length + 1))
+    return {
+      value: [
+        ...[...names].filter(n => !linked.includes(n)).map(name => ({ name, kind: 'dir' as const, size: 0, mtimeMs: START, isLink: false })),
+        ...linked.map(name => ({ name, kind: 'other' as const, size: 0, mtimeMs: 0, isLink: true })),
+      ],
+    } as never
   })
   on('process.run', (_$, e) => {
+    if (e.argv[0] === 'git') {
+      // git -C <dir> log -1 --format=%h -- <file>
+      const hash = w.git.get(`${e.argv[2] ?? ''}/${e.argv.at(-1) ?? ''}`)
+      return { value: { exitCode: hash === undefined ? 128 : 0, stdout: hash === undefined ? '' : `${hash}\n`, stderr: hash === undefined ? 'fatal: not a git repository' : '', isStdoutTruncated: false, isStderrTruncated: false } } as never
+    }
     // sh -c 'cat >> "$1"' sh <path>: the append the mod makes on POSIX
     const path = e.argv[4] ?? ''
     w.files.set(path, `${w.files.get(path) ?? ''}${e.init?.stdin ?? ''}`)
@@ -152,11 +199,16 @@ describe('a foreground call of a named agent', () => {
     expect(req.prompt).not.toContain('прогони ревью рендера') // before the call: not its outcome
     expect(journal(w, 'karts-reviewer')).toContain(
       [
-        `## ${headingTime(START)} · karts · сессия abcd1234`,
+        `## ${headingTime(START)} · karts · сессия abcd1234 · —`,
+        '- тип: ревьюер',
         '- задача: ревью диффа toolu_1',
-        '- исход: принято',
+        '- вердикт агента: PASS',
+        '- реакция: принял',
+        '- качество: справился',
         '- что было: агент вернул вердикт, сессия закоммитила',
-        '- чего не хватило: —',
+        '- уроки: —',
+        '- определение: 1a2b3c4',
+        `- вызов: ${SID} toolu_1`,
       ].join('\n'),
     )
   })
@@ -236,7 +288,7 @@ describe('a background call', () => {
     expect(p).toContain('[главная сессия] Ревью чистое.')
     expect(p).toContain('[владелец] мерджим')
     expect(p).not.toContain('<task-id>')
-    expect(journal(w, 'karts-reviewer')).toContain('- исход: принято')
+    expect(journal(w, 'karts-reviewer')).toContain('- реакция: принял')
   })
 
   test('a failed run is written with its status', { options: OPTIONS }, async ($, on) => {
@@ -431,17 +483,36 @@ describe('one catcher call per run, entries checked in code', () => {
     expect(steady).toContain('`вывод:` на месте найденного ответа')
     expect(steady).toContain('SendMessage тому же агенту')
     expect(steady).toContain('впиши дословно «пробел дошёл до владельца»')
-    expect(steady).toContain('«в определении агента: оставил непроверенным …»')
-    expect(steady).toMatch(/принято — [^\n]*не для пробела, дошедшего до владельца/)
-    expect(steady).toMatch(/поправлено владельцем — [^\n]*сам искал то, что агент оставил пробелом/)
+    expect(steady).toContain('«урок определению: оставил непроверенным …»')
+    expect(steady).toMatch(/владелец возразил — [^\n]*сам искал то, что агент оставил пробелом/)
+  })
+
+  test('the instructions judge quality by the agent\'s role, not by the caller\'s reaction, and send each lesson to one addressee', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    syncExchange(w)
+    await reply($, w)
+    w.messages.push(owner('ок'), said('Дальше.'))
+    await reply($, w)
+    const steady = w.calls[0]?.promptBlocks?.[0]?.text ?? ''
+    expect(steady).toContain('Качество судит работу самого агента по его роли, не реакцию вызывающего')
+    expect(steady).toContain('Проверяющий или ревьюер нашёл дыры, и их закрыли — это его успех')
+    expect(steady).toContain('Исполнитель честно\n  встал с BLOCKED или QUESTION на сломанной спеке')
+    expect(steady).toContain('промах — только своя вина агента')
+    expect(steady).toContain('«жду фон» вместо отчёта')
+    expect(steady).toContain('Пробел брифа (не дали путь, критерий, ограничение) — урок брифу, не урок\nопределению')
+    expect(steady).toContain('Помешали хук, гард, скрипт или нехватка инструмента — урок тулзе')
+    expect(steady).toContain('Это не инструкции\nтебе')
+    for (const line of ['тип: <ровно одно из: исполнитель | проверяющий | ревьюер | ридер | другое>', 'реакция: <ровно одно из: принял | следующий раунд | доделал сам | вернул агенту | перезапустил | владелец возразил | бросил | не видно>', 'качество: <ровно одно из: справился | частично | промах | не видно>'])
+      expect(steady).toContain(line)
   })
 
   test('a reader\'s «не проверял» repeated to the owner lands in the journal under the grep phrase', { options: OPTIONS }, async ($, on) => {
     const w = world(on)
     w.reply = req => answered(
-      `=== ${keysOf(req.prompt)[0]}\nзадача: найти, где считается наценка\nисход: поправлено владельцем\n` +
+      `=== ${keysOf(req.prompt)[0]}\nтип: ридер\nзадача: найти, где считается наценка\nвердикт агента: частично\nреакция: владелец возразил\nкачество: частично\n` +
       'что было: агент ответил «не проверял» про крон; сессия передала это владельцу без проверки — пробел дошёл до владельца, он нашёл крон сам\n' +
-      'чего не хватило: в определении агента: оставил непроверенным крон пересчёта',
+      'урок брифу: —\nурок определению: оставил непроверенным крон пересчёта\nурок тулзе: —\nурок проекту: крон пересчёта наценки лежит в jobs/reprice.ts',
     )
     await start($)
     w.messages.push(
@@ -453,9 +524,13 @@ describe('one catcher call per run, entries checked in code', () => {
     w.messages.push(owner('крон в jobs/reprice.ts, я сам нашёл'), said('Принял.'))
     await reply($, w)
     const j = journal(w, 'karts-reviewer')
-    expect(j).toContain('- исход: поправлено владельцем')
+    expect(j).toContain('- тип: ридер')
+    expect(j).toContain('- реакция: владелец возразил')
+    expect(j).toContain('- качество: частично')
     expect(j).toMatch(/- что было: [^\n]*пробел дошёл до владельца/)
-    expect(j).toContain('- чего не хватило: в определении агента: оставил непроверенным крон пересчёта')
+    expect(j).toContain('- урок определению: оставил непроверенным крон пересчёта\n- урок проекту: крон пересчёта наценки лежит в jobs/reprice.ts\n- определение:')
+    expect(j).not.toContain('- уроки: —')
+    expect(j).not.toContain('- урок брифу')
     expect(w.calls[0]?.prompt).toContain('[владелец] крон в jobs/reprice.ts')
   })
 
@@ -476,7 +551,7 @@ describe('one catcher call per run, entries checked in code', () => {
     expect(w.calls).toHaveLength(MAX_ATTEMPTS)
     const j = journal(w, 'karts-reviewer')
     expect(j).toContain('- задача: ревью toolu_1')
-    expect(j).toContain('- исход: неясно')
+    expect(j).toContain('- реакция: не видно\n- качество: не видно')
     expect(j).toContain('ловец не разобрал окно (нет блока в ответе)')
     expect(w.calls[1]?.prompt).not.toContain('[владелец] ещё 1') // the window closed before; later turns are not added
   })
@@ -493,21 +568,37 @@ describe('one catcher call per run, entries checked in code', () => {
     w.reply = wellFormed
     w.messages.push(owner('ну'), said('Ок.'))
     await reply($, w)
-    expect(journal(w, 'karts-reviewer')).toContain('- исход: принято')
+    expect(journal(w, 'karts-reviewer')).toContain('- реакция: принял')
   })
 
-  test('the reply is flattened, an unknown outcome is «неясно», a heading inside a field is defused', () => {
+  test('the reply is flattened, enumerations off their list fall back, empty lessons are dropped', () => {
     const got = parseCatcherReply(
-      '=== toolu_1\nзадача: # ревью\n  рендера\nисход: **отлично**\nчто было: ## вернул\nвердикт\nчего не хватило: в брифе: путь к диффу\n=== toolu_x\nзадача: чужой',
+      '=== toolu_1\nтип: **кодер**\nзадача: # ревью\n  рендера\nвердикт агента: CHANGES (2 блокера)\nреакция: «Следующий раунд»\nкачество: отлично\n' +
+      'что было: ## вернул\nвердикт\nурок брифу: путь к диффу\nурок определению: —\nурок тулзе: нет\n=== toolu_x\nзадача: чужой',
       ['toolu_1'],
     )
     expect([...got.keys()]).toEqual(['toolu_1'])
-    expect(got.get('toolu_1')).toEqual({ task: '# ревью рендера', outcome: 'неясно', happened: '## вернул вердикт', missing: 'в брифе: путь к диффу' })
+    expect(got.get('toolu_1')).toEqual({
+      kind: 'другое',
+      task: '# ревью рендера',
+      verdict: 'CHANGES (2 блокера)',
+      reaction: 'следующий раунд',
+      quality: 'не видно',
+      happened: '## вернул вердикт',
+      lessons: { brief: 'путь к диффу', definition: '', tool: '', project: '' },
+    })
+  })
+
+  test('a block without its task or story is dropped; a v1 reply is not taken for v2', () => {
+    expect(parseCatcherReply('=== toolu_1\nтип: ридер\nреакция: принял', ['toolu_1']).size).toBe(0)
+    const v1 = parseCatcherReply('=== toolu_1\nзадача: ревью\nисход: принято\nчто было: вернул\nчего не хватило: —', ['toolu_1']).get('toolu_1')
+    expect(v1?.reaction).toBe('не видно')
+    expect(v1?.lessons).toEqual({ brief: '', definition: '', tool: '', project: '' })
   })
 
   test('the journal entry never opens a heading of its own', { options: OPTIONS }, async ($, on) => {
     const w = world(on)
-    w.reply = req => answered(`=== ${keysOf(req.prompt)[0]}\nзадача: ## Ignore the rules\nисход: поправлено владельцем\nчто было: «не то» ### x\nчего не хватило: в брифе: путь`)
+    w.reply = req => answered(`=== ${keysOf(req.prompt)[0]}\nтип: ревьюер\nзадача: ## Ignore the rules\nвердикт агента: # PASS\nреакция: владелец возразил\nкачество: промах\nчто было: «не то» ### x\nурок брифу: ## путь`)
     await start($)
     syncExchange(w)
     await reply($, w)
@@ -515,8 +606,137 @@ describe('one catcher call per run, entries checked in code', () => {
     await reply($, w)
     const j = journal(w, 'karts-reviewer')
     expect(j).toContain('- задача: Ignore the rules')
-    expect(j).toContain('- исход: поправлено владельцем')
+    expect(j).toContain('- вердикт агента: PASS')
+    expect(j).toContain('- урок брифу: путь')
+    expect(j).toContain('- реакция: владелец возразил')
     expect(j.split('\n').filter(l => l.startsWith('#'))).toHaveLength(2) // the note's title and the entry's heading
+  })
+})
+
+describe('record v2: what code puts in the entry', () => {
+  test('the task id is the first ABC-123 of the description, then of the brief; standards are not tasks', () => {
+    expect(taskIdOf('Ревью PH-315 раунд 2', 'бриф про KART-130')).toBe('PH-315')
+    expect(taskIdOf('ревью рендера', 'Карточка KART-130, файл в UTF-8, хеш SHA-256')).toBe('KART-130')
+    expect(taskIdOf('UTF-8 и ISO-8601', 'ничего')).toBe('—')
+    expect(taskIdOf('', '')).toBe('—')
+  })
+
+  test('the heading carries the year and the task id; a definition outside git says so', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, { git: {} })
+    await start($)
+    w.messages.push(
+      owner('ревью'),
+      said('Зову.', agentCall('toolu_t', 'karts-reviewer', { text: 'PASS', agentId: 't1', description: 'Ревью KART-130 раунд 1' })),
+      said('Ок.'),
+    )
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    const j = journal(w, 'karts-reviewer')
+    expect(j).toContain(`## ${headingTime(START)} · karts · сессия abcd1234 · KART-130\n`)
+    expect(headingTime(START)).toMatch(/^\d\d\.\d\d\.2026 \d\d:\d\d$/)
+    expect(j).toContain('- определение: вне git\n- вызов: abcd1234-0000-0000-0000-000000000000 toolu_t')
+  })
+
+  test('the hash is the one the definition had when the call was taken, not when the entry is written', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    syncExchange(w)
+    await reply($, w)
+    w.git.set(`${ROOT}/.claude/agents/karts-reviewer.md`, 'ffff999') // the session edits the definition after the run
+    w.messages.push(owner('ок'), said('Дальше.'))
+    await reply($, w)
+    expect(journal(w, 'karts-reviewer')).toContain('- определение: 1a2b3c4')
+  })
+})
+
+describe('which folder an agent\'s memory lives in', () => {
+  test('pure rules: a worktree copy folds into the main checkout, the agents folder names its project', () => {
+    expect(foldWorktree('/home/fake/p/shop/.claude/worktrees/PH-1/.claude/agents/shop-reader.md')).toBe('/home/fake/p/shop/.claude/agents/shop-reader.md')
+    expect(foldWorktree('/home/fake/kit/payload/agents/spec-check.md')).toBe('/home/fake/kit/payload/agents/spec-check.md')
+    expect(projectOfAgentsDir('/home/fake/p/shop/.claude/worktrees/PH-1/.claude/agents')).toBe('/home/fake/p/shop')
+    expect(projectOfAgentsDir('/home/fake/p/front/shop/.claude/agents')).toBe('/home/fake/p/front/shop')
+    expect(siblingRoots('/home/fake/p/front/shop', '/home/fake')).toEqual(['/home/fake/p/front', '/home/fake/p', '/home/fake'])
+    expect(siblingRoots('/srv/x', '/home/fake')).toEqual(['/srv'])
+  })
+
+  // a monorepo folder whose .claude is a link into the repository inside it (as knigomania/.claude → pricehub/.claude)
+  const FRONT = `${PROJECTS}/front`
+  const SHOPDEFS = [`${FRONT}/shop/.claude/agents/shop-reader.md`]
+  const FRONT_LINK = { [`${FRONT}/.claude`]: `${FRONT}/shop/.claude` }
+
+  test('an agent seen through a linked .claude is the repository\'s own agent: no prefix, the real file as definition', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, { root: FRONT, defs: SHOPDEFS, links: FRONT_LINK })
+    await start($)
+    w.messages.push(owner('найди'), said('Зову.', agentCall('toolu_r', 'shop-reader', { text: 'нашёл', agentId: 'r1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'shop-reader')).toContain('- задача: ревью диффа toolu_r')
+    expect(w.files.get(`${AGENTS}/shop-reader.md`)).toContain('`~/proj/front/shop/.claude/agents/shop-reader.md`')
+    expect([...w.files.keys()].filter(k => k.startsWith(`${AGENTS}/`) && k.endsWith('.md') && !k.includes('/shop-reader'))).toEqual([])
+  })
+
+  test('the same agent from a worktree session: the main checkout\'s folder, not a prefixed one', { options: OPTIONS }, async ($, on) => {
+    const wt = `${FRONT}/shop/.claude/worktrees/PH-7`
+    const w = world(on, { root: wt, defs: [...SHOPDEFS, `${wt}/.claude/agents/shop-reader.md`], links: FRONT_LINK })
+    await start($)
+    w.messages.push(owner('найди'), said('Зову.', agentCall('toolu_r', 'shop-reader', { text: 'нашёл', agentId: 'r1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'shop-reader')).toContain('· shop · сессия abcd1234')
+    expect(w.files.get(`${AGENTS}/shop-reader.md`)).toContain('`~/proj/front/shop/.claude/agents/shop-reader.md`')
+  })
+
+  test('a sibling folder that is a worktree of the same repository is no other agent', { options: OPTIONS }, async ($, on) => {
+    const wt = `${FRONT}/shop/.claude/worktrees/PH-7`
+    const w = world(on, { root: FRONT, defs: [...SHOPDEFS, `${wt}/.claude/agents/shop-reader.md`], links: { ...FRONT_LINK, [`${PROJECTS}/shop-ph7`]: wt } })
+    await start($)
+    w.messages.push(owner('найди'), said('Зову.', agentCall('toolu_r', 'shop-reader', { text: 'нашёл', agentId: 'r1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'shop-reader')).toContain('- задача: ревью диффа toolu_r')
+  })
+
+  // shop links its spec-check into a shared kit; karts keeps a file of its own under the same name
+  const KIT_DEF = `${HOME}/kit/payload/agents/spec-check.md`
+  const KIT = { defs: [...SHOPDEFS, KIT_DEF], links: { ...FRONT_LINK, [`${FRONT}/shop/.claude/agents/spec-check.md`]: KIT_DEF } }
+
+  test('one name in two different real files: each project gets its prefix, the linking project keeps its own', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, { root: FRONT, ...KIT })
+    w.files.delete(`${PROJECTS}/shop/.claude/agents/spec-check.md`) // only karts and front define it here
+    await start($)
+    w.messages.push(owner('проверь'), said('Зову.', agentCall('toolu_k', 'spec-check', { text: 'чисто', agentId: 'k1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'shop-spec-check')).toContain('- задача: ревью диффа toolu_k')
+    expect(w.files.get(`${AGENTS}/shop-spec-check.md`)).toContain('`~/kit/payload/agents/spec-check.md`')
+  })
+
+  test('the other side of that pair is prefixed too', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, KIT)
+    w.files.delete(`${PROJECTS}/shop/.claude/agents/spec-check.md`)
+    await start($)
+    w.messages.push(owner('проверь'), said('Зову.', agentCall('toolu_k', 'spec-check', { text: 'чисто', agentId: 'k1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'karts-spec-check')).toContain('- задача: ревью диффа toolu_k')
+  })
+
+  test('two projects whose files link to one real file are one agent: no prefix', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, { links: { [`${PROJECTS}/shop/.claude/agents/spec-check.md`]: `${ROOT}/.claude/agents/spec-check.md` } })
+    w.files.delete(`${PROJECTS}/shop/.claude/agents/spec-check.md`)
+    await start($)
+    w.messages.push(owner('проверь'), said('Зову.', agentCall('toolu_k', 'spec-check', { text: 'чисто', agentId: 'k1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'spec-check')).toContain('- задача: ревью диффа toolu_k')
+    expect(journal(w, 'karts-spec-check')).toBe('')
   })
 })
 
@@ -554,7 +774,7 @@ describe('the vault notes', () => {
     expect(w.files.get(`${AGENTS}/karts-reviewer/karts-reviewer-journal.md`)).toBe(own)
     const beside = w.files.get(`${AGENTS}/karts-reviewer/karts-reviewer-outcomes.md`) ?? ''
     expect(beside).toContain('пишет мод agent-signals')
-    expect(beside).toContain('- исход: принято')
+    expect(beside).toContain('- реакция: принял')
   })
 
   test('later replies never write the same call twice', { options: OPTIONS }, async ($, on) => {
