@@ -189,16 +189,44 @@ case "$tool" in
     cmd=$(input_text) || exit 2
 
     # Classify literal arguments, so quotes/globs cannot turn an example exemption into a private-file read.
+    # Two exemptions, both by whole shell token: the public registry `.env.example` (any use), and `.env.test` ONLY as the
+    # value of --env-file / --env-file-if-exists (`node --env-file=.env.test migrate.js`: the runtime loads the test DB
+    # variables, nothing prints them). `cat .env.test`, a quoted/globbed spelling, another .env file, a second --env-file,
+    # or a command that reads the environment (process.env, env, printenv, os.environ) or runs inline code (-e, -p) stay denied. Agents lost 11
+    # runs to this (agent review 09.12): a worktree's test DB could not be migrated.
     scan_cmd="$cmd"
-    if [[ "$cmd" == *'.env.example'* ]]; then
+    if [[ "$cmd" == *'.env.example'* || ( "$cmd" == *'.env.test'* && "$cmd" == *'--env-file'* ) ]]; then
       scan_cmd=$(python3 -c '
 import re, shlex, sys
 try:
-    lexer = shlex.shlex(sys.stdin.read(), posix=True, punctuation_chars=";&|<>()")
+    text = sys.stdin.read()
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
+    tokens = list(lexer)
     public = re.compile(r"(?:[A-Za-z0-9_./-]+/)?\.env\.example")
-    print(" ".join("PUBLIC_ENV_EXAMPLE" if public.fullmatch(token) else token for token in lexer))
+    test_file = r"(?:[A-Za-z0-9_./-]+/)?\.env\.test"
+    flag_value = re.compile(r"--env-file(?:-if-exists)?=(" + test_file + ")")
+    flag_alone = re.compile(r"--env-file(?:-if-exists)?")
+    reads_env = re.search(r"process\.env|import\.meta\.env|printenv|os\.environ|getenv|(?:^|[\s;&|(])env(?:\s|$)", text)
+    env_files = [t for t in tokens if t.startswith("--env-file")]
+    inline_code = any(t in ("-e", "-p", "-pe", "-c", "--eval", "--print", "--input-type=module") for t in tokens)
+    allow_test = not reads_env and not inline_code and len(env_files) == 1
+    out, i = [], 0
+    while i < len(tokens):
+        token = tokens[i]
+        if public.fullmatch(token):
+            out.append("PUBLIC_ENV_EXAMPLE")
+        elif allow_test and flag_value.fullmatch(token):
+            out.append("--env-file=TEST_DB_ENV_FILE")
+        elif allow_test and flag_alone.fullmatch(token) and i + 1 < len(tokens) and re.fullmatch(test_file, tokens[i + 1]):
+            out.append(token)
+            out.append("TEST_DB_ENV_FILE")
+            i += 1
+        else:
+            out.append(token)
+        i += 1
+    print(" ".join(out))
 except ValueError:
     sys.exit(1)
 ' <<<"$cmd") || deny "could not classify public registry arguments"
