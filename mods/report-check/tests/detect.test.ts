@@ -80,6 +80,11 @@ describe('unchecked: a reader\'s «не проверял» without the error tha
     expect(findUnchecked('- I did not check the test site\'s own cron.')?.lines.length).toBe(1)
     expect(findUnchecked('- **BAS cost of goods:** not checked.')?.lines.length).toBe(1)
     expect(findUnchecked('- The v21 migration status is unverified.')?.lines.length).toBe(1)
+    // the same gap said with another verb, from karts-reader and duty-reader journals 03–08.12
+    expect(findUnchecked('- Тело e2506dcf не читал, wall-definition.md не открывал.')?.lines.length).toBe(1)
+    expect(findUnchecked('- `_tramp_fall_stand.ts` не запускал.')?.lines.length).toBe(1)
+    expect(findUnchecked('- Карты и `.rps` с HEAD не сверял.')?.lines.length).toBe(1)
+    expect(findUnchecked('- I did not open `run.json`.')?.lines.length).toBe(1)
   })
 
   test('a closed door with its error passes, on the line or on its wrapped line', () => {
@@ -95,6 +100,8 @@ describe('unchecked: a reader\'s «не проверял» without the error tha
     expect(findUnchecked('Плюс iOS и Safari не проверены, домены не проверены.')).toBeNull()
     expect(findUnchecked('Катя написала «я не проверяла выгрузку», и бриф цитирует «не проверял — не пиши».')).toBeNull()
     expect(findUnchecked('```\n# не проверял\n```')).toBeNull()
+    expect(findUnchecked('Не нашёл вызовов `fireHoop` вне `map:ship` — искал `rg fireHoop src server`.')).toBeNull()
+    expect(findUnchecked('Дима не смотрит отчёты агентов, только сводку; лог читаю целиком.')).toBeNull()
   })
 })
 

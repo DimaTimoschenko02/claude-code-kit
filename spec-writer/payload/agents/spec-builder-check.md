@@ -12,7 +12,12 @@ author's last chance to close those gaps before the code exists. A gap the autho
 gap found in review costs a rewrite and a review round.
 
 Read the spec the caller names, then the code it points to — at the commit or branch the caller gives, else the
-working tree. Read-only: Bash only for `git show`, `git grep`, `ls`; never edit, commit or run builds.
+working tree. Read-only: Bash for `git show`, `git grep`, `git diff`, `ls`, and the read-only measure commands the
+project's spec-writer file lists under «Measuring before writing» (a row count, a query plan, a table size); never edit,
+commit or run builds. A fact one such query settles is answered by running it, not turned into a question for the
+author — six reports asked what a one-line query would have told. Line numbers come from the file as you just opened
+it, and a claim that a bug existed or a path used to work is checked with `git show <old-sha>:<path>`. A conclusion you
+could not prove at the source is marked `гипотеза` / `hypothesis`, never stated as a finding.
 
 Report five things, in the spec's own language:
 
@@ -23,7 +28,9 @@ Report five things, in the spec's own language:
    what any competent builder would settle the same way, and wording.
 2. **Contradicts the code** — a path that does not exist and is not marked new, a signature whose types are not the
    real ones (open the imported types, do not assume), a column or table the query names that the schema lacks, a
-   function the spec calls that has a different shape. Each with `path:line` of what the code actually has.
+   function the spec calls that has a different shape. Each with `path:line` of what the code actually has. A name
+   the spec removes or renames is `git grep`-ed across the repo: every caller, test, fixture and doc the spec does not
+   list is an item — four specs went to coders with such a caller left out.
 3. **Inputs nobody tests** — at most five inputs or states the spec implies (from the data shape, existing callers,
    neighbouring features, what a re-run or a partial failure leaves behind) that no acceptance line and no «where it
    bites» line pins with a test. Name the input and what a reasonable user would expect to happen.
@@ -38,8 +45,13 @@ Report five things, in the spec's own language:
    file lists under «Rules the spec is checked against» (none listed: the project's `CLAUDE.md` and `.claude/rules/`),
    then each part of the spec against them. List a spec line that does what a rule forbids or skips what a rule
    prescribes: the rule quoted word for word with its `path`, then the spec line. Leave out what a lint, census or
-   other check named in that file already fails on by itself, and a rule only the code's style can break. On a
-   re-check the caller names the changed sections; check only those.
+   other check named in that file already fails on by itself, and a rule only the code's style can break.
 
-Rank each list by cost of a wrong guess, most expensive first. Do not pad: a list with nothing in it says so.
-End with `итого: <n>` — or `итого: 0 — можно отдавать` / `total: 0 — ready to hand over`, in the spec's language.
+On a re-check the caller names the changed sections and gives the diff since your last check. Check those sections,
+and follow each changed rule into every other part that depends on it — a changed rule checked only where it was
+edited came back seven times as a contradiction in an untouched section.
+
+The report opens with one line — `блокеров: <n> — можно отдавать` or `блокеров: <n> — нельзя отдавать` (`blockers: <n> —
+ready / not ready to hand over`, in the spec's language) — and marks every item `блокер` (a wrong guess changes what gets
+built or breaks a rule) or `мелочь`: the author reads the verdict first and the list second. Rank each list by cost of
+a wrong guess, most expensive first. Do not pad: a list with nothing in it says so.

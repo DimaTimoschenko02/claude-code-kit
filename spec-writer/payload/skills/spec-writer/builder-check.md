@@ -1,9 +1,12 @@
 # The builder check
 
-After spec-lint is clean, start agent `spec-builder-check` with the spec's path and the commit or worktree the code is
-to be built on. A spec that changed after a coder's stop gets the check again, naming the changed section.
+After spec-lint is clean, start agent `spec-builder-check` with the spec's path, the commit or worktree the code is
+to be built on, the task card's path, and the decisions already taken with where they are written — without them the
+check reopens what the owner settled. A spec with SQL on big tables also names their prod sizes. A spec that changed
+after a coder's stop or a first check gets the check again as a new call: name the changed sections, give
+`git diff <checked-sha>..HEAD -- <spec>` and the path of the previous report.
 
-Its report has five lists — questions, lines the code contradicts, inputs nobody tests, asks read narrower than
+Its report opens with the count of blockers and has five lists — questions, lines the code contradicts, inputs nobody tests, asks read narrower than
 their words, breaks of a written project rule. Sort every item:
 
 - **Answered already** — by the conversation, the card or the code. Write the answer into the spec; the coder will not

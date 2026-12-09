@@ -80,9 +80,11 @@ export function findStub(text: string, via: Via): Finding | null {
 /**
  * The agent's own «I did not check»: first person or the impersonal «не проверено». The adjective forms («на iPhone не
  * проверен», «домены не проверены») describe the subject, not the agent's work, and another person's «не проверяла» is a
- * quote: neither counts.
+ * quote: neither counts. Readers say the same gap with other verbs — «тело коммита не читал», «файл не открывал», «скрипт
+ * не запускал», «с HEAD не сверял»: after the text rule, 24 reader journal entries (03–08.12) left gaps that way and the
+ * verb list missed them all.
  */
-const UNCHECKED = /(^|[^а-яё])не\s+(проверял|проверил|проверено)(?![а-яё])|\bnot\s+checked\b|\b(did\s+not|didn['’]t)\s+check\b|\bunverified\b/i
+const UNCHECKED = /(^|[^а-яё])не\s+(проверял|проверил|проверено|открывал|открыл|смотрел|посмотрел|читал|прочитал|дочитал|запускал|запустил|сверял|сверил|мерил|замерял)(?![а-яё])|\bnot\s+checked\b|\b(did\s+not|didn['’]t)\s+(check|open|read|run|verify)\b|\bunverified\b/i
 
 /** A closed door's error carried on the line: an error word, an exit code, an HTTP status. Lenient on purpose. */
 const ERROR = /(error|ошибк|denied|refused|forbidden|ENOENT|EACCES|EPERM|not\s+found|no\s+such|timed?\s*out|таймаут|не\s+найден|отказ|отклон|exit\s*(code\s*)?[1-9]|код\s+выхода\s+[1-9]|(?<![\d.,])[45]\d\d(?![\d,]|\.\d)|fatal|failed|blocked|заблокир|unauthori[sz]ed|permission)/i
