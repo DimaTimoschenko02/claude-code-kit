@@ -37,6 +37,12 @@ import {
   countLines,
   prunable,
   afterCompactText,
+  appendDecisions,
+  decisionLines,
+  journalEntries,
+  journalText,
+  splitDecisions,
+  JOURNAL_REPORT_BYTES,
   formatGitDelta,
   parseAddendum,
   pickAddendum,
@@ -87,6 +93,10 @@ type Config = {
   home: string
   /** Where the point of this session lives. */
   pointPath: string
+  /** The session's journal of the owner's decisions: always under ~/.claude, never pruned, outside the point's bound. */
+  decisionsPath: string
+  /** The directory the session runs in, named in the journal's header. */
+  cwd: string
   templatePath: string
   templateBody: string
   addendumPath: string | null
@@ -104,6 +114,8 @@ let compacting = false
 /** File writes of this module instance, in order; a write of an older generation never lands over a newer one. */
 let fileChain: Promise<unknown> = Promise.resolve()
 let writtenGen = 0
+/** Journal appends of this module instance, one at a time: a compaction's write may run beside a background one. */
+let journalChain: Promise<unknown> = Promise.resolve()
 
 /** The session's paths and settings, read once per session (and again after a reload or /clear). */
 function config($: EngineInterface): Promise<Config> {
@@ -117,12 +129,13 @@ function config($: EngineInterface): Promise<Config> {
 }
 
 async function load($: EngineInterface): Promise<Config> {
-  const [rootRaw, sid, homeEnv, profileEnv, osEnv] = await Promise.all([
+  const [rootRaw, sid, homeEnv, profileEnv, osEnv, cwdRaw] = await Promise.all([
     $.session.root(),
     $.session.id(),
     $.env.get('HOME'),
     $.env.get('USERPROFILE'),
     $.env.get('OS'),
+    $.session.cwd().catch(() => ''),
   ])
   // Windows: the Claude process has no HOME (Git Bash sets it only for its own children). With neither, no point at
   // all: a '' home once put state under `\.claude` at the drive root.
@@ -167,6 +180,8 @@ async function load($: EngineInterface): Promise<Config> {
     root,
     home,
     pointPath: `${pointsDir}/${sid}.md`,
+    decisionsPath: `${home}/.claude/state/stop-point/decisions/${sid}.md`,
+    cwd: cwdRaw === '' ? root : toSlash(cwdRaw),
     templatePath,
     templateBody: withAddendum(templateBody(templateText), addendum),
     addendumPath: addendum?.file ?? null,
@@ -220,6 +235,32 @@ function writeFileOrdered($: EngineInterface, path: string, text: string, gen: n
   return run
 }
 
+/** The journal's lines, oldest first; none while there is no file. */
+async function journalFile($: EngineInterface, c: Config): Promise<{ entries: string[]; bytes: number }> {
+  const text = await $.fs.read(c.decisionsPath).catch(() => '')
+  return { entries: journalEntries(text), bytes: utf8Bytes(text) }
+}
+
+/** New decisions appended (deduplicated against the journal), in this instance's order. */
+function appendJournal($: EngineInterface, c: Config, lines: readonly string[], now: number): Promise<{ added: number; bytes: number }> {
+  const run = journalChain.then(async () => {
+    // only a missing file starts a new journal: a journal that exists but does not read is never written over
+    const isThere = (await $.fs.stat(c.decisionsPath).catch(() => null)) !== null
+    const old = isThere ? await $.fs.read(c.decisionsPath) : null
+    const next = appendDecisions(old, { sid: c.sid, cwd: c.cwd, now }, lines)
+    if (next.added.length > 0) await $.fs.write(c.decisionsPath, next.text)
+    return { added: next.added.length, bytes: utf8Bytes(next.added.length > 0 ? next.text : (old ?? '')) }
+  })
+  journalChain = run.catch(() => undefined)
+  return run
+}
+
+/** The journal block a delivery carries beside the point; null while it holds no line. */
+async function journalBlock($: EngineInterface, c: Config): Promise<string | null> {
+  const j = await journalFile($, c).catch(() => null)
+  return j === null || j.entries.length === 0 ? null : journalText(c.decisionsPath, j.entries)
+}
+
 type Outcome = {
   kind: 'written' | 'unchanged' | 'empty' | 'discarded' | 'error'
   reason?: string
@@ -237,6 +278,13 @@ type Outcome = {
   silent?: number
   /** The written file's size in UTF-8 bytes. */
   bytes?: number
+  /** Decisions appended to the journal by this write, and those cut at DECISION_MAX. */
+  decisions?: number
+  decisionsCut?: number
+  /** The journal's size after the write, when it holds anything. */
+  journalBytes?: number
+  /** The journal append failed (the point is written regardless). */
+  journalError?: string
 }
 
 type Usage = { input_tokens: number; output_tokens: number; cache_read_input_tokens: number; cache_creation_input_tokens: number }
@@ -281,6 +329,7 @@ async function writeOnce(
   }
 
   const previous = await pointFile($, c)
+  const journal = await journalFile($, c).catch(() => ({ entries: [] as string[], bytes: 0 }))
   const prompt = writerPrompt({
     templatePath: c.templatePath,
     templateBody: c.templateBody,
@@ -290,6 +339,7 @@ async function writeOnce(
     count: rendered.count,
     root: c.root,
     now: t0,
+    journal: journal.entries,
   })
   const ask = (blocks: readonly ModelTextBlock[], ms: number) =>
     $.model.complete({
@@ -305,6 +355,9 @@ async function writeOnce(
   let now = await $.clock.now()
   if (!r.isAnswered) return { ...(await fail(failureReason(r), now - t0)), usage }
   let reply = parseReply(r.text)
+  // The decisions come from this first answer only: it saw the transcript; a re-ask sees the draft alone.
+  const decided = decisionLines(splitDecisions(r.text).raw, now)
+  if (reply.kind === 'empty' && decided.lines.length > 0) reply = { kind: 'unchanged' }
   if (reply.kind === 'empty') return { ...(await fail('пустой ответ', now - t0)), usage }
 
   // Checks in code, not in the prompt alone, with an explicit precedence: the size bound first, then the carry-over of
@@ -368,6 +421,16 @@ async function writeOnce(
     return { ...v, appliedGen: gen, cursor, last, error: null, anchorSeen }
   })
   if (!out.applied) return { kind: 'discarded', ms, ...base, usage }
+  // A discarded run's decisions are in the newer run that superseded it: its delta began at the same cursor or earlier.
+  const journaled: Pick<Outcome, 'decisions' | 'decisionsCut' | 'journalBytes' | 'journalError'> = {}
+  if (decided.lines.length > 0) {
+    try {
+      const j = await appendJournal($, c, decided.lines, now)
+      Object.assign(journaled, { decisions: j.added, decisionsCut: decided.cut, journalBytes: j.bytes })
+    } catch (err) {
+      journaled.journalError = String(err).slice(0, 60)
+    }
+  }
   if (reply.kind === 'written') {
     try {
       await writeFileOrdered($, c.pointPath, reply.body, gen)
@@ -375,7 +438,7 @@ async function writeOnce(
       return { ...(await fail(`запись файла: ${String(err).slice(0, 60)}`, ms)), usage }
     }
   }
-  return { kind: reply.kind, ms, ...base, usage, ...extra, bytes }
+  return { kind: reply.kind, ms, ...base, usage, ...extra, bytes, ...journaled }
 }
 
 /** One line per run in the debug log and in writes.log (bounded), so the cost per reply can be measured later. */
@@ -390,7 +453,11 @@ async function logRun($: EngineInterface, c: Config, where: 'reply' | 'compact',
     (o.reask === true ? ' reask' : '') +
     (o.restored !== undefined && o.restored > 0 ? ` restored=${o.restored}` : '') +
     (o.dropped !== undefined && o.dropped > 0 ? ` dropped=${o.dropped}` : '') +
-    (o.silent !== undefined && o.silent > 0 ? ` silent=${o.silent}` : '')
+    (o.silent !== undefined && o.silent > 0 ? ` silent=${o.silent}` : '') +
+    (o.decisions !== undefined ? ` decisions=+${o.decisions}` : '') +
+    (o.decisionsCut !== undefined && o.decisionsCut > 0 ? ` decisions_cut=${o.decisionsCut}` : '') +
+    (o.journalBytes !== undefined ? ` journal=${o.journalBytes}${o.journalBytes > JOURNAL_REPORT_BYTES ? ' journal_over_12k' : ''}` : '') +
+    (o.journalError !== undefined ? ` journal_error(${o.journalError})` : '')
   const line = `${where} ${what} ${(o.ms / 1000).toFixed(1)}s msgs=${o.count} chars=${o.chars}${checks}${cost}`
   $.ui.log(`stop-point: ${line}`, { to: 'debug' })
   try {
@@ -463,7 +530,8 @@ async function takeDeliveries($: EngineInterface, c: Config): Promise<string[]> 
     return v.pointDue ? closeMainCompaction(taken) : taken
   })
   if (out.due) {
-    const file = await pointFile($, c)
+    const [file, journal] = await Promise.all([pointFile($, c), journalBlock($, c)])
+    if (journal !== null) out.blocks.unshift(journal)
     if (file !== null) out.blocks.unshift(afterCompactText(c.pointPath, file.text, file.mtimeMs, await $.clock.now()))
   }
   return out.blocks
@@ -490,7 +558,12 @@ async function agentCompaction(
 async function commandText($: EngineInterface): Promise<string> {
   const c = await config($)
   if (c.standDown !== null) return `Точка останова: мод в этой сессии не работает — ${c.standDown}.`
-  const [s, file, now] = await Promise.all([readState($), pointFile($, c), $.clock.now()])
+  const [s, file, now, journal] = await Promise.all([
+    readState($),
+    pointFile($, c),
+    $.clock.now(),
+    journalFile($, c).catch(() => ({ entries: [] as string[], bytes: 0 })),
+  ])
   const lines = [
     `Точка останова этой сессии: ${c.pointPath}`,
     `Дополнение к формату для проекта: ${c.addendumPath ?? 'нет (ни один projects/*.md мода не подходит к корню сессии)'}`,
@@ -500,6 +573,13 @@ async function commandText($: EngineInterface): Promise<string> {
     const age = Math.max(0, Math.round((now - file.mtimeMs) / 60_000))
     lines.push(`Файл записан в ${clockTime(file.mtimeMs)} (${age} мин назад); обновляется в фоне после каждого ответа (Sonnet).`)
   }
+  lines.push(
+    journal.entries.length === 0
+      ? `Журнал решений владельца: ${c.decisionsPath} — пока пуст.`
+      : `Журнал решений владельца: ${c.decisionsPath} — строк ${journal.entries.length}, ${(journal.bytes / 1024).toFixed(1)} КБ` +
+          (journal.bytes > JOURNAL_REPORT_BYTES ? ' (больше 12 КБ; не обрезается)' : '') +
+          '; после сжатия идёт в контекст целиком.',
+  )
   if (s.noTranscript) lines.push('Хост этой сессии (SDK, без терминала) не даёт плагинам транскрипт — точка здесь не ведётся.')
   if (s.writing !== null || compacting) lines.push('Сейчас пишется.')
   if (s.error !== null) lines.push(`Последний запуск не удался: ${s.error}.`)
@@ -712,10 +792,14 @@ export const register: Register = on => {
       }
       const file = await pointFile($, c)
       if (file !== null) blocks.push(afterCompactText(c.pointPath, file.text, file.mtimeMs, now))
+      const journal = await journalBlock($, c)
+      if (journal !== null) blocks.push(journal)
       blocks.push(...out.pending)
     } else {
       const file = await pointFile($, c)
       if (file !== null) blocks.push(resumeText(c.pointPath, file.text, file.mtimeMs, now, await gitDelta($, c.root, file.mtimeMs)))
+      const journal = await journalBlock($, c)
+      if (journal !== null) blocks.push(journal)
     }
     if (blocks.length === 0) return r
     return { ...r, additionalContext: [...(r.additionalContext ?? []), ...blocks] }

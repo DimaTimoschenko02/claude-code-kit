@@ -27,6 +27,12 @@ import {
   lostRefs,
   pickAddendum,
   prunable,
+  DECISIONS_MARK,
+  DECISION_MAX,
+  appendDecisions,
+  decisionLines,
+  journalEntries,
+  splitDecisions,
 } from '../hooks/logic'
 import type { GitRow } from '../hooks/logic'
 import { basename, dirname, isAbsolute, joinPath, normalize, toSlash } from '../hooks/paths'
@@ -789,6 +795,30 @@ describe('who said it: the owner, an agent, a skill', () => {
     expect(r.match(/\[владелец\]/g)).toHaveLength(1)
     expect(WRITER_SYSTEM).toContain('только строки с меткой [владелец]')
   })
+
+  test('hook refusals, engine notices, reloads and shell echoes are not the owner\'s words, so never his decisions', () => {
+    const r = renderDelta([
+      owner('Stop hook feedback: PR #808 голым номером — ссылка живёт на самом названии'),
+      owner('[Request interrupted by user for tool use]'),
+      owner('[Your previous response had no visible output. Please continue.]'),
+      owner('<artifact-content-authored-by-others/> The summarized conversation included Artifact content'),
+      owner('[Cross-session idle notice] "spec" is idle'),
+      owner('[watch · автомат, это не сообщение владельца] Сессия остановилась'),
+      owner('(Reload of /task: nothing was run. Below is the text loaded earlier'),
+      owner('<bash-input>git status</bash-input>'),
+      owner('<pasted_content id="1"> СЕЙЧАС НЕ УДАЛЯЕМ ТО ЧТО ЕСТЬ В АДМИНКЕ</pasted_content>'),
+    ]).text
+    expect(r).toContain('[текст хука — не слова владельца] Stop hook feedback: PR #808')
+    expect(r).toContain('[текст хука — не слова владельца] [Request interrupted by user')
+    expect(r).toContain('[текст хука — не слова владельца] [Your previous response')
+    expect(r).toContain('[уведомление о фоновой задаче — не слова владельца] <artifact-content-authored-by-others/>')
+    expect(r).toContain('[уведомление о фоновой задаче — не слова владельца] [Cross-session idle notice]')
+    expect(r).toContain('[уведомление о фоновой задаче — не слова владельца] [watch · автомат')
+    expect(r).toContain('[текст скилла — не слова владельца] (Reload of /task')
+    expect(r).toContain('[команда] <bash-input>')
+    expect(r).toContain('[владелец] <pasted_content id="1"> СЕЙЧАС НЕ УДАЛЯЕМ')
+    expect(r.match(/\[владелец\]/g)).toHaveLength(1)
+  })
 })
 
 describe('the writer\'s budget goes to tool output and reports', () => {
@@ -1124,7 +1154,7 @@ describe('a per-project addendum to the format, from the mod\'s own projects/*.m
     const w = world(on)
     w.addenda.set('proj.md', addendum(ROOT, '## Проект\n- PROJECT ADDENDUM'))
     const p = await firstPrompt($, w)
-    expect(p).toContain('MOD FORMAT BODY\n\n## Проект\n- PROJECT ADDENDUM\n\n=== ТЕКУЩИЙ ФАЙЛ')
+    expect(p).toContain('MOD FORMAT BODY\n\n## Проект\n- PROJECT ADDENDUM\n\n=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА')
     expect(p).not.toContain('root: /proj')
     expect(p).not.toMatch(/^---$/m)
   })
@@ -1157,7 +1187,7 @@ describe('a per-project addendum to the format, from the mod\'s own projects/*.m
     w.addenda.set('rel.md', addendum('proj', 'RELATIVE ROOT'))
     w.addenda.set('pr.md', addendum('/pr', 'PREFIX ONLY'))
     const p = await firstPrompt($, w)
-    expect(p).toContain('MOD FORMAT BODY\n\n=== ТЕКУЩИЙ ФАЙЛ')
+    expect(p).toContain('MOD FORMAT BODY\n\n=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА')
     expect(p).not.toContain('ADDENDUM')
     expect(p).not.toContain('RELATIVE ROOT')
     expect(p).not.toContain('PREFIX ONLY')
@@ -1557,5 +1587,178 @@ describe('Windows', () => {
     expect(a).toEqual({ file: 'f', root: 'C:/work/agg', body: 'AGG' })
     expect(pickAddendum(['C:/work/agg/sub'], a === null ? [] : [a])?.body).toBe('AGG')
     expect(pickAddendum(['C:/work/aggregator'], a === null ? [] : [a])).toBeNull()
+  })
+})
+
+describe('the owner\'s decisions journal: appended, never squeezed out, back whole after a compaction', () => {
+  const JOURNAL = `${HOME}/.claude/state/stop-point/decisions/${SID}.md`
+  const withDecisions = (body: string, ...lines: string[]) => `${body}\n\n${DECISIONS_MARK}\n${lines.join('\n') || 'нет'}`
+  /** The real marathon's pair of 03.12 the point lost by 04.12. */
+  const ROLLOUT = '03.12: выкат — сначала загрузка прайсов, потом остальное'
+  const ADMIN = '03.12: сейчас не удаляем то, что есть в админке'
+
+  test('the reply\'s block: dated lines kept, a bullet and «нет» dropped, an undated line dated today, a long one cut', () => {
+    const text = withDecisions('# Точка останова\n- a', `- ${ROLLOUT}`, '2. не трогать прод до пятницы', 'нет новых решений', `04.12 — ${'x'.repeat(DECISION_MAX + 50)}`)
+    const { rest, raw } = splitDecisions(text)
+    expect(rest).toBe('# Точка останова\n- a')
+    const { lines, cut } = decisionLines(raw, START)
+    expect(lines[0]).toBe(ROLLOUT)
+    expect(lines[1]).toBe('04.10: не трогать прод до пятницы')
+    expect(lines[2]).toBe(`04.12: ${'x'.repeat(DECISION_MAX)}…`)
+    expect(lines).toHaveLength(3)
+    expect(cut).toBe(1)
+    expect(decisionLines(['нет'], START).lines).toEqual([])
+    expect(decisionLines(['нет, не удаляем админку'], START).lines).toEqual(['04.10: нет, не удаляем админку'])
+  })
+
+  test('the block never enters the point: written, unchanged, fenced, or alone', () => {
+    expect(parseReply(withDecisions('# Точка останова\n- a', ROLLOUT))).toEqual({ kind: 'written', body: '# Точка останова\n- a\n' })
+    expect(parseReply(withDecisions(UNCHANGED, ROLLOUT)).kind).toBe('unchanged')
+    const fenced = `\`\`\`markdown\n# Точка останова\n- a\n\n## ${DECISIONS_MARK.replace(/=/g, '').trim()}\n- ${ROLLOUT}\n\`\`\``
+    expect(parseReply(fenced)).toEqual({ kind: 'written', body: '# Точка останова\n- a\n' })
+    expect(decisionLines(splitDecisions(fenced).raw, START).lines).toEqual([ROLLOUT])
+    expect(parseReply(`${DECISIONS_MARK}\n${ROLLOUT}`).kind).toBe('empty')
+  })
+
+  test('a decision the owner made lands in the journal with the session and folder in its header; the point stays as it was', async ($, on) => {
+    const w = world(on)
+    w.reply = () => answered(withDecisions('# Точка останова\n\n- запись 1', ROLLOUT))
+    await start($)
+    w.messages = [owner('выкат — сначала загрузка прайсов, потом остальное'), said('Принял.')]
+    await reply($)
+    await w.clock.settle()
+    expect(w.files.get(POINT)?.text).toBe('# Точка останова\n\n- запись 1\n')
+    const j = w.files.get(JOURNAL)?.text ?? ''
+    expect(j).toMatch(/^---\nsession: sess-1234abcd-0000\ncwd: "\/proj"\nstarted: \d{4}-\d\d-\d\d \d\d:\d\d\n---\n# Решения владельца/)
+    expect(journalEntries(j)).toEqual([ROLLOUT])
+    expect(w.files.get(`${HOME}/.claude/state/stop-point/writes.log`)?.text).toMatch(/reply written .* decisions=\+1 journal=\d+ in=/)
+  })
+
+  test('the writer is shown the journal and asked only for new decisions, from the owner\'s lines', async ($, on) => {
+    const w = world(on)
+    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ROLLOUT]).text, mtimeMs: START })
+    await start($)
+    w.messages = [...EXCHANGE]
+    await reply($)
+    await w.clock.settle()
+    const block = w.calls[0]?.req.promptBlocks?.[1]
+    expect(block).toEqual({ text: expect.stringContaining(`=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА (уже записано — не повторяй; строк: 1) ===\n${ROLLOUT}`), cache: true })
+    expect(w.calls[0]?.req.system).toContain(DECISIONS_MARK)
+    expect(w.calls[0]?.req.system).toContain('Только из строк с меткой [владелец]')
+    expect(w.calls[0]?.req.prompt).toContain('дата сегодня: 04.10')
+  })
+
+  test('append-only: a re-spelt repeat is dropped, a change is a new line, the old lines stay as written', async ($, on) => {
+    const w = world(on)
+    const replies = [
+      withDecisions('# Точка останова\n\n- запись 1', ROLLOUT, ADMIN),
+      withDecisions(UNCHANGED, '03.12: Выкат: сначала загрузка прайсов, потом — остальное!', '04.12: отменено — админку чистим сегодня'),
+    ]
+    w.reply = n => answered(replies[n - 1] ?? UNCHANGED)
+    await start($)
+    w.messages = [owner('выкат — сначала прайсы'), said('ок')]
+    await reply($)
+    await w.clock.settle()
+    const first = w.files.get(JOURNAL)?.text ?? ''
+    w.messages.push(owner('админку всё-таки чистим сегодня'), said('ок'))
+    await reply($)
+    await w.clock.settle()
+    const second = w.files.get(JOURNAL)?.text ?? ''
+    expect(second.startsWith(first)).toBe(true)
+    expect(journalEntries(second)).toEqual([ROLLOUT, ADMIN, '04.12: отменено — админку чистим сегодня'])
+  })
+
+  test('the decisions come from the first answer only: a re-ask\'s block is no decision', async ($, on) => {
+    const w = world(on)
+    const long = `# Точка останова\n\n${Array.from({ length: 60 }, (_, i) => `- факт номер ${i}: подробный пересказ работы`).join('\n')}`
+    w.reply = n => answered(n === 1 ? withDecisions(long, ROLLOUT) : withDecisions('# Точка останова\n- коротко', '04.10: выдумано при сокращении'))
+    await start($)
+    w.messages = [...EXCHANGE]
+    await reply($)
+    await w.clock.settle()
+    expect(w.calls).toHaveLength(2)
+    expect(w.calls[1]?.req.prompt).not.toContain(ROLLOUT)
+    expect(w.files.get(POINT)?.text).toBe('# Точка останова\n- коротко\n')
+    expect(journalEntries(w.files.get(JOURNAL)?.text ?? '')).toEqual([ROLLOUT])
+  })
+
+  test('the point squeezes a decision out; after the compaction the journal still carries it, whole, beside the point', async ($, on) => {
+    const w = world(on)
+    const replies = [
+      withDecisions('# Точка останова\n\n## Вердикты\n- выкат: сначала прайсы', ROLLOUT, ADMIN),
+      withDecisions('# Точка останова\n\n## Вердикты\n- отчёт по складу — завтра', '04.12: отчёт по складу — завтра'),
+    ]
+    w.reply = n => answered(replies[n - 1] ?? UNCHANGED)
+    await start($)
+    w.messages = [owner('выкат — сначала загрузка прайсов. СЕЙЧАС НЕ УДАЛЯЕМ ТО ЧТО ЕСТЬ В АДМИНКЕ'), said('ок')]
+    await reply($)
+    await w.clock.settle()
+    w.messages.push(owner('отчёт по складу — завтра'), said('ок'))
+    await reply($)
+    await w.clock.settle()
+    expect(w.files.get(POINT)?.text).not.toContain('прайсы')
+    let injected = ''
+    w.duringCompact = async () => {
+      const r = await $.classic.SessionStart({ source: 'compact' })
+      injected = (r.additionalContext ?? []).join('\n')
+    }
+    await compact($, 'auto', w.messages)
+    expect(injected).toContain('=== ТОЧКА ОСТАНОВА (после компакта')
+    expect(injected).toContain('=== РЕШЕНИЯ ВЛАДЕЛЬЦА В ЭТОЙ СЕССИИ — ЖУРНАЛ ЦЕЛИКОМ (строк: 3) ===')
+    for (const d of [ROLLOUT, ADMIN, '04.12: отчёт по складу — завтра']) expect(injected).toContain(`- ${d}`)
+    expect(injected.indexOf('ТОЧКА ОСТАНОВА')).toBeLessThan(injected.indexOf('ЖУРНАЛ ЦЕЛИКОМ'))
+    expect(injected).toContain(`Файл: ${JOURNAL}`)
+    expect(ctx(await read($))).not.toContain('ЖУРНАЛ ЦЕЛИКОМ')
+  })
+
+  test('without SessionStart the next main tool call carries the journal with the point, once; a resume carries it too', async ($, on) => {
+    const w = world(on)
+    w.files.set(POINT, { text: '# Точка останова\n- x', mtimeMs: START })
+    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ADMIN]).text, mtimeMs: START })
+    w.reply = () => answered(UNCHANGED)
+    await start($)
+    await compact($, 'manual', [owner('сожми')])
+    const first = ctx(await read($))
+    expect(first).toContain('ТОЧКА ОСТАНОВА (после компакта')
+    expect(first).toContain(`- ${ADMIN}`)
+    expect(ctx(await read($))).not.toContain(ADMIN)
+    const r = await $.classic.SessionStart({ source: 'resume' })
+    expect((r.additionalContext ?? []).join('\n')).toContain(`- ${ADMIN}`)
+  })
+
+  test('an empty journal adds nothing to the injection, and /stop-point names the journal', async ($, on) => {
+    const w = world(on)
+    w.files.set(POINT, { text: '# Точка останова\n- x', mtimeMs: START })
+    w.reply = () => answered(withDecisions(UNCHANGED))
+    await start($)
+    let injected = ''
+    w.duringCompact = async () => {
+      injected = ((await $.classic.SessionStart({ source: 'compact' })).additionalContext ?? []).join('\n')
+    }
+    await compact($, 'manual', [owner('сожми')])
+    expect(injected).toContain('ТОЧКА ОСТАНОВА')
+    expect(injected).not.toContain('ЖУРНАЛ ЦЕЛИКОМ')
+    expect(w.files.has(JOURNAL)).toBe(false)
+    const empty = await $.command.run({ command: 'stop-point', args: '', origin: { kind: 'composer' } } as never)
+    expect(empty.text).toContain(`Журнал решений владельца: ${JOURNAL} — пока пуст.`)
+    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ROLLOUT, ADMIN]).text, mtimeMs: START })
+    const full = await $.command.run({ command: 'stop-point', args: '', origin: { kind: 'composer' } } as never)
+    expect(full.text).toContain(`Журнал решений владельца: ${JOURNAL} — строк 2,`)
+  })
+
+  test('a subagent\'s compaction gets no journal', async ($, on) => {
+    const w = world(on)
+    w.files.set(POINT, { text: '# Точка останова\n- x', mtimeMs: START })
+    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ADMIN]).text, mtimeMs: START })
+    await start($)
+    const seen: string[] = []
+    w.duringCompact = async () => {
+      seen.push(...((await $.classic.SessionStart({ source: 'compact' })).additionalContext ?? []))
+    }
+    await $.session.compact({ trigger: 'auto', messages: [owner('задача агента')], agentId: 'a1' })
+    w.duringCompact = null
+    seen.push(...((await $.classic.SessionStart({ source: 'compact' })).additionalContext ?? []))
+    expect(seen.join('\n')).not.toContain(ADMIN)
+    expect(ctx(await read($))).not.toContain(ADMIN)
   })
 })
