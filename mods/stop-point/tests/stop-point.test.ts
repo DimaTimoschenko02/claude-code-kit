@@ -27,7 +27,11 @@ import {
   lostRefs,
   pickAddendum,
   prunable,
-  DECISIONS_MARK,
+  JOURNAL_MARK,
+  parseLine,
+  shownLine,
+  sourceCounts,
+  journalText,
   DECISION_MAX,
   appendDecisions,
   decisionLines,
@@ -1154,7 +1158,7 @@ describe('a per-project addendum to the format, from the mod\'s own projects/*.m
     const w = world(on)
     w.addenda.set('proj.md', addendum(ROOT, '## Проект\n- PROJECT ADDENDUM'))
     const p = await firstPrompt($, w)
-    expect(p).toContain('MOD FORMAT BODY\n\n## Проект\n- PROJECT ADDENDUM\n\n=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА')
+    expect(p).toContain('MOD FORMAT BODY\n\n## Проект\n- PROJECT ADDENDUM\n\n=== ЖУРНАЛ СЕССИИ')
     expect(p).not.toContain('root: /proj')
     expect(p).not.toMatch(/^---$/m)
   })
@@ -1187,7 +1191,7 @@ describe('a per-project addendum to the format, from the mod\'s own projects/*.m
     w.addenda.set('rel.md', addendum('proj', 'RELATIVE ROOT'))
     w.addenda.set('pr.md', addendum('/pr', 'PREFIX ONLY'))
     const p = await firstPrompt($, w)
-    expect(p).toContain('MOD FORMAT BODY\n\n=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА')
+    expect(p).toContain('MOD FORMAT BODY\n\n=== ЖУРНАЛ СЕССИИ')
     expect(p).not.toContain('ADDENDUM')
     expect(p).not.toContain('RELATIVE ROOT')
     expect(p).not.toContain('PREFIX ONLY')
@@ -1590,34 +1594,62 @@ describe('Windows', () => {
   })
 })
 
-describe('the owner\'s decisions journal: appended, never squeezed out, back whole after a compaction', () => {
+describe('the session journal: the owner\'s decisions and the session\'s own conclusions, appended, back whole after a compaction', () => {
   const JOURNAL = `${HOME}/.claude/state/stop-point/decisions/${SID}.md`
-  const withDecisions = (body: string, ...lines: string[]) => `${body}\n\n${DECISIONS_MARK}\n${lines.join('\n') || 'нет'}`
+  const withDecisions = (body: string, ...lines: string[]) => `${body}\n\n${JOURNAL_MARK}\n${lines.join('\n') || 'нет'}`
   /** The real marathon's pair of 03.12 the point lost by 04.12. */
-  const ROLLOUT = '03.12: выкат — сначала загрузка прайсов, потом остальное'
-  const ADMIN = '03.12: сейчас не удаляем то, что есть в админке'
+  const ROLLOUT = '03.12 владелец: выкат — сначала загрузка прайсов, потом остальное'
+  const ADMIN = '03.12 владелец: сейчас не удаляем то, что есть в админке'
+  /** A verdict the session established by itself in an autonomous day, with the number that proved it. */
+  const CAUSE = '27.11 сессия: причина провала колеса — щель 0,4 м между плитами; заплатка из solid-core закрыла (0 провалов из 200)'
 
-  test('the reply\'s block: dated lines kept, a bullet and «нет» dropped, an undated line dated today, a long one cut', () => {
-    const text = withDecisions('# Точка останова\n- a', `- ${ROLLOUT}`, '2. не трогать прод до пятницы', 'нет новых решений', `04.12 — ${'x'.repeat(DECISION_MAX + 50)}`)
+  test('the reply\'s block: each line dated and source-marked, a bullet and «нет» dropped, a long one cut', () => {
+    const text = withDecisions(
+      '# Точка останова\n- a',
+      `- ${ROLLOUT}`,
+      '2. владелец: не трогать прод до пятницы',
+      'сессия: выбрано кэшировать каталог, а не индекс — потому что индекс 20 МБ',
+      '[сессия] не помогло: ретрай вебхука — 3 из 3 снова 502',
+      '**владелец**: стоп',
+      'нет новых записей',
+      `04.12 — ${'x'.repeat(DECISION_MAX + 50)}`,
+    )
     const { rest, raw } = splitDecisions(text)
     expect(rest).toBe('# Точка останова\n- a')
     const { lines, cut } = decisionLines(raw, START)
-    expect(lines[0]).toBe(ROLLOUT)
-    expect(lines[1]).toBe('04.10: не трогать прод до пятницы')
-    expect(lines[2]).toBe(`04.12: ${'x'.repeat(DECISION_MAX)}…`)
-    expect(lines).toHaveLength(3)
+    expect(lines).toEqual([
+      ROLLOUT,
+      '04.10 владелец: не трогать прод до пятницы',
+      '04.10 сессия: выбрано кэшировать каталог, а не индекс — потому что индекс 20 МБ',
+      '04.10 сессия: не помогло: ретрай вебхука — 3 из 3 снова 502',
+      '04.10 владелец: стоп',
+      // no source written: the session's — only a line the writer marked carries the owner's authority
+      `04.12 сессия: ${'x'.repeat(DECISION_MAX)}…`,
+    ])
     expect(cut).toBe(1)
     expect(decisionLines(['нет'], START).lines).toEqual([])
-    expect(decisionLines(['нет, не удаляем админку'], START).lines).toEqual(['04.10: нет, не удаляем админку'])
+    expect(decisionLines(['владелец: нет, не удаляем админку'], START).lines).toEqual(['04.10 владелец: нет, не удаляем админку'])
+    // a number at the start is no date, and the word «сессия» inside a sentence is no source
+    expect(decisionLines(['5.2 с на вызов — CLI медленнее API'], START).lines).toEqual(['04.10 сессия: 5.2 с на вызов — CLI медленнее API'])
+    expect(decisionLines(['сессия выбрала путь A'], START).lines).toEqual(['04.10 сессия: сессия выбрала путь A'])
+  })
+
+  test('a line of the owner-only journal reads as the owner\'s; one key for both spellings and both sources', () => {
+    expect(parseLine('03.12: сейчас не удаляем')).toEqual({ date: '03.12', source: null, text: 'сейчас не удаляем' })
+    expect(shownLine('03.12: сейчас не удаляем')).toBe('03.12 владелец: сейчас не удаляем')
+    expect(shownLine(CAUSE)).toBe(CAUSE)
+    expect(sourceCounts(['03.12: a', ROLLOUT, CAUSE])).toEqual({ владелец: 2, сессия: 1 })
+    const text = appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, ['03.12: Сейчас не удаляем!']).text
+    expect(appendDecisions(text, { sid: SID, cwd: ROOT, now: START }, ['04.12 сессия: сейчас не удаляем']).added).toEqual([])
   })
 
   test('the block never enters the point: written, unchanged, fenced, or alone', () => {
     expect(parseReply(withDecisions('# Точка останова\n- a', ROLLOUT))).toEqual({ kind: 'written', body: '# Точка останова\n- a\n' })
     expect(parseReply(withDecisions(UNCHANGED, ROLLOUT)).kind).toBe('unchanged')
-    const fenced = `\`\`\`markdown\n# Точка останова\n- a\n\n## ${DECISIONS_MARK.replace(/=/g, '').trim()}\n- ${ROLLOUT}\n\`\`\``
+    const fenced = `\`\`\`markdown\n# Точка останова\n- a\n\n## ${JOURNAL_MARK.replace(/=/g, '').trim()}\n- ${ROLLOUT}\n\`\`\``
     expect(parseReply(fenced)).toEqual({ kind: 'written', body: '# Точка останова\n- a\n' })
     expect(decisionLines(splitDecisions(fenced).raw, START).lines).toEqual([ROLLOUT])
-    expect(parseReply(`${DECISIONS_MARK}\n${ROLLOUT}`).kind).toBe('empty')
+    expect(parseReply(`${JOURNAL_MARK}\n${ROLLOUT}`).kind).toBe('empty')
   })
 
   test('a decision the owner made lands in the journal with the session and folder in its header; the point stays as it was', async ($, on) => {
@@ -1629,12 +1661,12 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     await w.clock.settle()
     expect(w.files.get(POINT)?.text).toBe('# Точка останова\n\n- запись 1\n')
     const j = w.files.get(JOURNAL)?.text ?? ''
-    expect(j).toMatch(/^---\nsession: sess-1234abcd-0000\ncwd: "\/proj"\nstarted: \d{4}-\d\d-\d\d \d\d:\d\d\n---\n# Решения владельца/)
+    expect(j).toMatch(/^---\nsession: sess-1234abcd-0000\ncwd: "\/proj"\nstarted: \d{4}-\d\d-\d\d \d\d:\d\d\n---\n# Журнал сессии — решения владельца и выводы сессии/)
     expect(journalEntries(j)).toEqual([ROLLOUT])
     expect(w.files.get(`${HOME}/.claude/state/stop-point/writes.log`)?.text).toMatch(/reply written .* decisions=\+1 journal=\d+ in=/)
   })
 
-  test('the writer is shown the journal and asked only for new decisions, from the owner\'s lines', async ($, on) => {
+  test('the writer is shown the journal and asked for new lines of both kinds: the owner\'s from his lines, the session\'s conclusions', async ($, on) => {
     const w = world(on)
     w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ROLLOUT]).text, mtimeMs: START })
     await start($)
@@ -1642,17 +1674,21 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     await reply($)
     await w.clock.settle()
     const block = w.calls[0]?.req.promptBlocks?.[1]
-    expect(block).toEqual({ text: expect.stringContaining(`=== ЖУРНАЛ РЕШЕНИЙ ВЛАДЕЛЬЦА (уже записано — не повторяй; строк: 1) ===\n${ROLLOUT}`), cache: true })
-    expect(w.calls[0]?.req.system).toContain(DECISIONS_MARK)
-    expect(w.calls[0]?.req.system).toContain('Только из строк с меткой [владелец]')
-    expect(w.calls[0]?.req.prompt).toContain('дата сегодня: 04.10')
+    expect(block).toEqual({ text: expect.stringContaining(`=== ЖУРНАЛ СЕССИИ (уже записано — не повторяй; строк: 1) ===\n${ROLLOUT}`), cache: true })
+    const system = w.calls[0]?.req.system ?? ''
+    expect(system).toContain(JOURNAL_MARK)
+    expect(system).toContain('Только из строк с меткой [владелец]')
+    expect(system).toContain('«сессия: суть» — к чему сессия пришла сама')
+    expect(system).toContain('испробованное и отброшенное')
+    expect(system).toContain('вывод, уже записанный в файл, который сессия')
+    expect(w.calls[0]?.req.prompt).toContain('(«владелец: …», «сессия: …»)')
   })
 
   test('append-only: a re-spelt repeat is dropped, a change is a new line, the old lines stay as written', async ($, on) => {
     const w = world(on)
     const replies = [
       withDecisions('# Точка останова\n\n- запись 1', ROLLOUT, ADMIN),
-      withDecisions(UNCHANGED, '03.12: Выкат: сначала загрузка прайсов, потом — остальное!', '04.12: отменено — админку чистим сегодня'),
+      withDecisions(UNCHANGED, '03.12 владелец: Выкат: сначала загрузка прайсов, потом — остальное!', '04.12 владелец: отменено — админку чистим сегодня'),
     ]
     w.reply = n => answered(replies[n - 1] ?? UNCHANGED)
     await start($)
@@ -1665,13 +1701,13 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     await w.clock.settle()
     const second = w.files.get(JOURNAL)?.text ?? ''
     expect(second.startsWith(first)).toBe(true)
-    expect(journalEntries(second)).toEqual([ROLLOUT, ADMIN, '04.12: отменено — админку чистим сегодня'])
+    expect(journalEntries(second)).toEqual([ROLLOUT, ADMIN, '04.12 владелец: отменено — админку чистим сегодня'])
   })
 
   test('the decisions come from the first answer only: a re-ask\'s block is no decision', async ($, on) => {
     const w = world(on)
     const long = `# Точка останова\n\n${Array.from({ length: 60 }, (_, i) => `- факт номер ${i}: подробный пересказ работы`).join('\n')}`
-    w.reply = n => answered(n === 1 ? withDecisions(long, ROLLOUT) : withDecisions('# Точка останова\n- коротко', '04.10: выдумано при сокращении'))
+    w.reply = n => answered(n === 1 ? withDecisions(long, ROLLOUT) : withDecisions('# Точка останова\n- коротко', 'сессия: выдумано при сокращении'))
     await start($)
     w.messages = [...EXCHANGE]
     await reply($)
@@ -1686,7 +1722,7 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     const w = world(on)
     const replies = [
       withDecisions('# Точка останова\n\n## Вердикты\n- выкат: сначала прайсы', ROLLOUT, ADMIN),
-      withDecisions('# Точка останова\n\n## Вердикты\n- отчёт по складу — завтра', '04.12: отчёт по складу — завтра'),
+      withDecisions('# Точка останова\n\n## Вердикты\n- отчёт по складу — завтра', '04.12 владелец: отчёт по складу — завтра', CAUSE),
     ]
     w.reply = n => answered(replies[n - 1] ?? UNCHANGED)
     await start($)
@@ -1704,11 +1740,12 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     }
     await compact($, 'auto', w.messages)
     expect(injected).toContain('=== ТОЧКА ОСТАНОВА (после компакта')
-    expect(injected).toContain('=== РЕШЕНИЯ ВЛАДЕЛЬЦА В ЭТОЙ СЕССИИ — ЖУРНАЛ ЦЕЛИКОМ (строк: 3) ===')
-    for (const d of [ROLLOUT, ADMIN, '04.12: отчёт по складу — завтра']) expect(injected).toContain(`- ${d}`)
-    expect(injected.indexOf('ТОЧКА ОСТАНОВА')).toBeLessThan(injected.indexOf('ЖУРНАЛ ЦЕЛИКОМ'))
+    expect(injected).toContain('=== ЖУРНАЛ ЭТОЙ СЕССИИ ЦЕЛИКОМ — РЕШЕНИЯ ВЛАДЕЛЬЦА И ВЫВОДЫ СЕССИИ (строк: 4) ===')
+    for (const d of [ROLLOUT, ADMIN, '04.12 владелец: отчёт по складу — завтра', CAUSE]) expect(injected).toContain(`- ${d}`)
+    expect(injected).toContain('не переделывай и не перепроверяй без новой причины')
+    expect(injected.indexOf('ТОЧКА ОСТАНОВА')).toBeLessThan(injected.indexOf('СЕССИИ ЦЕЛИКОМ'))
     expect(injected).toContain(`Файл: ${JOURNAL}`)
-    expect(ctx(await read($))).not.toContain('ЖУРНАЛ ЦЕЛИКОМ')
+    expect(ctx(await read($))).not.toContain('СЕССИИ ЦЕЛИКОМ')
   })
 
   test('without SessionStart the next main tool call carries the journal with the point, once; a resume carries it too', async ($, on) => {
@@ -1737,13 +1774,13 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     }
     await compact($, 'manual', [owner('сожми')])
     expect(injected).toContain('ТОЧКА ОСТАНОВА')
-    expect(injected).not.toContain('ЖУРНАЛ ЦЕЛИКОМ')
+    expect(injected).not.toContain('СЕССИИ ЦЕЛИКОМ')
     expect(w.files.has(JOURNAL)).toBe(false)
     const empty = await $.command.run({ command: 'stop-point', args: '', origin: { kind: 'composer' } } as never)
-    expect(empty.text).toContain(`Журнал решений владельца: ${JOURNAL} — пока пуст.`)
-    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ROLLOUT, ADMIN]).text, mtimeMs: START })
+    expect(empty.text).toContain(`Журнал сессии: ${JOURNAL} — пока пуст.`)
+    w.files.set(JOURNAL, { text: appendDecisions(null, { sid: SID, cwd: ROOT, now: START }, [ROLLOUT, ADMIN, CAUSE]).text, mtimeMs: START })
     const full = await $.command.run({ command: 'stop-point', args: '', origin: { kind: 'composer' } } as never)
-    expect(full.text).toContain(`Журнал решений владельца: ${JOURNAL} — строк 2,`)
+    expect(full.text).toContain(`Журнал сессии: ${JOURNAL} — строк 3 (владелец 2, сессия 1),`)
   })
 
   test('a subagent\'s compaction gets no journal', async ($, on) => {
@@ -1760,5 +1797,13 @@ describe('the owner\'s decisions journal: appended, never squeezed out, back who
     seen.push(...((await $.classic.SessionStart({ source: 'compact' })).additionalContext ?? []))
     expect(seen.join('\n')).not.toContain(ADMIN)
     expect(ctx(await read($))).not.toContain(ADMIN)
+  })
+
+  test('a journal from the owner-only build comes back with its lines as the owner\'s, beside new session lines', () => {
+    const old = '---\nsession: x\n---\n# Решения владельца — журнал сессии\n\n- 10.12: коллизию делать везде\n'
+    const next = appendDecisions(old, { sid: SID, cwd: ROOT, now: START }, [CAUSE]).text
+    const text = journalText(JOURNAL, journalEntries(next))
+    expect(text).toContain('- 10.12 владелец: коллизию делать везде')
+    expect(text).toContain(`- ${CAUSE}`)
   })
 })

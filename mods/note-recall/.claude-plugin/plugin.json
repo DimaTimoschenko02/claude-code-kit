@@ -1,0 +1,23 @@
+{
+  "name": "note-recall",
+  "version": "0.1.0",
+  "author": {
+    "name": "Dima Timoschenko"
+  },
+  "description": "For each owner message, Haiku picks 0-3 project memory notes in the background (catalog: path + description) and the session gets them at its first tool call, so what is already decided is in front of it without the owner waiting",
+  "types": "./types/index.d.ts",
+  "userConfig": {
+    "lib": {
+      "type": "string",
+      "title": "Catalog module",
+      "description": "Path to the shared note-recall module (a Node CLI with `prepare`, `finish`, `delivered`): it maps the session folder to a project, builds the catalog and the prompt, parses the reply and logs every pick. `~/` is the home folder. Empty: the mod does nothing.",
+      "default": ""
+    },
+    "model": {
+      "type": "string",
+      "title": "Model",
+      "description": "The model that picks the notes.",
+      "default": "haiku"
+    }
+  }
+}

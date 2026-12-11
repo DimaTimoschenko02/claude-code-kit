@@ -4,6 +4,6 @@
   "author": {
     "name": "Dima Timoschenko"
   },
-  "description": "Stop point kept fresh in the background: after every main reply a Sonnet completion rewrites it from the transcript delta and names the owner's new decisions, appended to a per-session journal; a compaction waits for it and gets the point and the whole journal back with the files the summary lost",
+  "description": "Stop point kept fresh in the background: after every main reply a Sonnet completion rewrites it from the transcript delta and adds new lines to a per-session journal (the owner's decisions and the session's own conclusions: choices, verdicts with their numbers, what was ruled out); a compaction waits for it and gets the point and the whole journal back with the files the summary lost",
   "types": "./types/index.d.ts"
 }

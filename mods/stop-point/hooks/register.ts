@@ -41,6 +41,7 @@ import {
   decisionLines,
   journalEntries,
   journalText,
+  sourceCounts,
   splitDecisions,
   JOURNAL_REPORT_BYTES,
   formatGitDelta,
@@ -93,7 +94,7 @@ type Config = {
   home: string
   /** Where the point of this session lives. */
   pointPath: string
-  /** The session's journal of the owner's decisions: always under ~/.claude, never pruned, outside the point's bound. */
+  /** The session's journal (the owner's decisions, the session's own conclusions): under ~/.claude, never pruned or bounded. */
   decisionsPath: string
   /** The directory the session runs in, named in the journal's header. */
   cwd: string
@@ -575,8 +576,9 @@ async function commandText($: EngineInterface): Promise<string> {
   }
   lines.push(
     journal.entries.length === 0
-      ? `Журнал решений владельца: ${c.decisionsPath} — пока пуст.`
-      : `Журнал решений владельца: ${c.decisionsPath} — строк ${journal.entries.length}, ${(journal.bytes / 1024).toFixed(1)} КБ` +
+      ? `Журнал сессии: ${c.decisionsPath} — пока пуст.`
+      : `Журнал сессии: ${c.decisionsPath} — строк ${journal.entries.length} (владелец ${sourceCounts(journal.entries).владелец}, ` +
+          `сессия ${sourceCounts(journal.entries).сессия}), ${(journal.bytes / 1024).toFixed(1)} КБ` +
           (journal.bytes > JOURNAL_REPORT_BYTES ? ' (больше 12 КБ; не обрезается)' : '') +
           '; после сжатия идёт в контекст целиком.',
   )
