@@ -1,0 +1,12 @@
+# systemd user unit for the link server. Install: copy to ~/.config/systemd/user/, point ExecStart at the mod folder the
+# sessions load, then `systemctl --user daemon-reload && systemctl --user enable --now file-links`.
+[Unit]
+Description=file-links: http links to files Claude sessions show the owner (/f/<token>/<name>)
+
+[Service]
+ExecStart=/usr/bin/env node %h/claude-code-kit/mods/file-links/server/serve.mjs
+Restart=always
+RestartSec=5s
+
+[Install]
+WantedBy=default.target

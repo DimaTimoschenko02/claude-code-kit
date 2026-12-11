@@ -1,0 +1,30 @@
+{
+  "name": "file-links",
+  "version": "0.1.0",
+  "author": {
+    "name": "Dima Timoschenko"
+  },
+  "description": "A file a reply names (a picture, video, audio, html or pdf on this machine) becomes an http link that opens where the owner reads the chat, rewritten before the reply is stored; SendUserFile gets the same links for the reply; /file-link <path> makes one by hand",
+  "userConfig": {
+    "base": {
+      "type": "string",
+      "title": "Link server address",
+      "description": "Address the owner's machine reaches this machine's link server at (server/serve.mjs), e.g. http://devbox:8788. Empty: http://<this machine's hostname>:8788.",
+      "default": ""
+    },
+    "roots": {
+      "type": "string",
+      "multiple": true,
+      "title": "Shared folders",
+      "description": "Absolute (or ~/) folders whose files may be linked. A file in a hidden folder below a root (.ssh, .git) never is, unless that hidden folder is a root itself.",
+      "default": ["~", "~/.claude/jobs", "/tmp"]
+    },
+    "served": {
+      "type": "string",
+      "multiple": true,
+      "title": "Folders another server already shows",
+      "description": "<folder>=<url>, e.g. ~/projects/game=http://devbox:8090: a file below the folder links to that server, live, while it listens on this machine; otherwise through the link server.",
+      "default": []
+    }
+  }
+}
