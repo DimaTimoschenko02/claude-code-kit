@@ -224,7 +224,7 @@ export function linkFor(raw, cfg, { cwd, env = process.env, up }) {
   if (!checked.real) return checked;
   const served = cfg.served.find((s) => inside(checked.real, s.real) && up.get(s.url));
   if (served) return { url: `${served.url}/${encodePath(checked.real.slice(served.real.length + 1))}`, path: checked.real };
-  if (!up.get(cfg.base)) return { reason: `the link server is not running (${cfg.base})` };
+  if (!up.get(cfg.base)) return { reason: `the link server is not running (${cfg.base})`, path: checked.real };
   const token = register(checked.real, env);
   return { url: `${cfg.base}/f/${token}/${encodeSegment(basename(checked.real))}`, path: checked.real };
 }

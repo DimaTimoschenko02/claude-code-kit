@@ -5,6 +5,7 @@
 //   file-link --json [--cwd <dir>] -- <path>... {"results":[{"input","url"}|{"input","reason"}]} for the mod
 //
 // A path may be relative (to --cwd, else the current folder), `~/…`, `$CLAUDE_JOB_DIR/…` or a `file://` URL.
+import { dirname } from 'node:path';
 import { config, linkFor, servers } from '../lib/policy.mjs';
 
 const args = process.argv.slice(2);
@@ -24,13 +25,29 @@ for (let i = 0; i < args.length; i++) {
 
 const cfg = config();
 const up = await servers(cfg);
-const results = inputs.map((input) => {
+const attempt = (input, at) => {
   try {
-    const r = linkFor(input, cfg, { cwd, up });
-    return r.url ? { input, url: r.url } : { input, reason: r.reason };
+    return linkFor(input, cfg, { cwd: at, up });
   } catch (err) {
-    return { input, reason: `failed: ${err?.message ?? err}` };
+    return { reason: `failed: ${err?.message ?? err}` };
   }
+};
+const first = inputs.map((input) => attempt(input, cwd));
+// A reply often names a folder's file once in full and its neighbours by name alone («sheet.png, then 1_a.png, 1_b.png»):
+// a bare name missing from the session folder is looked for beside the files the same text named in full.
+const dirs = [...new Set(first.flatMap((r) => (r.path ? [dirname(r.path)] : [])))];
+const results = inputs.map((input, i) => {
+  let r = first[i];
+  if (!r.url && r.reason === 'no such file' && !input.includes('/')) {
+    for (const dir of dirs) {
+      const near = attempt(input, dir);
+      if (near.url || near.path) {
+        r = near;
+        break;
+      }
+    }
+  }
+  return r.url ? { input, url: r.url } : { input, reason: r.reason };
 });
 
 if (json) {

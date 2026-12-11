@@ -144,3 +144,14 @@ test('the CLI prints one link per line and names what it refused', () => {
   assert.match(results[0].reason, /link server is not running/);
   assert.equal(check(join(HOME, 'notes/plain.png'), config(env)).real, join(HOME, 'notes/plain.png'));
 });
+
+test('a bare name is found beside a file the same text named in full', () => {
+  put('notes/sheet/1_a.png', 'A');
+  put('notes/sheet/sheet.png', 'S');
+  const cli = new URL('../bin/file-link.mjs', import.meta.url).pathname;
+  const out = execFileSync('node', [cli, '--json', '--cwd', join(HOME, 'notes'), '--', 'sheet/sheet.png', '1_a.png', '2_b.png'], { env, encoding: 'utf8' });
+  const { results } = JSON.parse(out);
+  // Without a running link server every answer is a reason; the reason tells which file was found.
+  assert.match(results[1].reason, /link server is not running/);
+  assert.equal(results[2].reason, 'no such file');
+});

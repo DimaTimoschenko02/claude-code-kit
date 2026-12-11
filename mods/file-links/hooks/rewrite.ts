@@ -18,6 +18,7 @@ type Piece = { start: number; end: number; path: string; build: (url: string) =>
 /** A spelling that names a local file: not a web address, ends in a type a browser shows. */
 export function isLocalRef(s: string): boolean {
   if (!ENDS.test(s)) return false
+  if (/(?:^|\/)\.[A-Za-z0-9]+$/.test(s)) return false // `.pdf` alone is a type, not a file
   if (/^[a-z][a-z0-9+.-]*:/i.test(s)) return /^file:\/\//i.test(s)
   return !s.startsWith('//')
 }

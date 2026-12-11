@@ -84,6 +84,7 @@ describe('rewrite', () => {
     const once = applyLinks('**tools/out/b45/volcano/sheet.png** и (tools/out/b45/volcano/sheet.png)', links)
     expect(once).toBe(`**[tools/out/b45/volcano/sheet.png](${SHEET_URL})** и ([tools/out/b45/volcano/sheet.png](${SHEET_URL}))`)
     expect(applyLinks(once, links)).toBe(once)
+    expect(refsOf(['отчёт в .pdf или .png, файл `.png`'])).toEqual([])
   })
 
   test('every spelling found is one the rewrite replaces, and only once per text', () => {
