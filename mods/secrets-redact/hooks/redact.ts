@@ -1095,7 +1095,7 @@ function mdNotSecret(tok: string): boolean {
   if (/\.[a-z]{1,5}$/i.test(tok) && !/\d.*\.[a-z]{1,5}$/i.test(tok.slice(-6))) return true // file.md, host.com
   if (tok.includes('@') || tok.startsWith('-') || /[*?]/.test(tok)) return true // logins, flags, globs
   if (/=/.test(tok) && !/^[A-Za-z0-9+/_-]+={1,2}$/.test(tok)) return true // Option=value
-  if (/^[a-z][a-z0-9]*([_-][a-z0-9]+)+$/.test(tok)) return true // order_source, accept-new, id_ed25519_dima
+  if (/^[a-z][a-z0-9]*([_:-][a-z0-9]+)+$/.test(tok)) return true // order_source, accept-new, id_ed25519_dima, a key comment dev:homesrv
   if (/^([a-z][a-z0-9]*(_[a-z0-9]+)*|[a-z]+([A-Z][a-z0-9]*)+|[A-Z][A-Z0-9]*(_[A-Z0-9]+)*)$/.test(tok) && isSecretName(tok)) return true
   return false
 }
@@ -1103,17 +1103,46 @@ function mdNotSecret(tok: string): boolean {
 /** A person's identity word: the token after it and a bare separator is that person's password. */
 const MD_LOGIN_WORD = /(логин\p{L}*|login|\buser\p{L}*|юзер\p{L}*|пользовател\p{L}*)/iu
 
+/** A backticked env-style secret NAME, alone (`SHOP_PROD_PASSWORD_ACME`) or with its value (`API_TOKEN=abc123`). */
+const MD_NAME = /^([A-Z][A-Z0-9_]{2,})(?:=(.+))?$/
+/** Words right before a NAME that make it a pointer to where the value is kept (Bitwarden `X`, sec `X`, → `X`), not a label of a value. */
+const MD_REF_BEFORE = /(bitwarden|\bbws\b|\bsec\b|vaultwarden|1password|keychain|→|->)[\s:(]*$/iu
+/** One parenthetical aside, one level of nesting. */
+const MD_ASIDE = /\((?:[^()\n]|\([^()\n]*\))*\)/g
+/**
+ * What may stand between a NAME and its value: separators (`: = — – - |`) and parenthetical asides
+ * (`NAME` (юзер `acme_ro`) — `value`). Group 1 is that gap, group 2 the value.
+ */
+const MD_BOUND = /^((?:[\s:=|—–-]|\((?:[^()\n]|\([^()\n]*\))*\))*)`([^`\n]+)`/u
+
+/** The value the NAME token at [start, end) of the line is bound to, or undefined when the name is only a pointer or a label. */
+function mdBoundValue(line: string, start: number, end: number): { value: string; at: number } | undefined {
+  const m = MD_BOUND.exec(line.slice(end))
+  if (!m) return undefined
+  const explicit = /[:=]/.test(m[1]!.replace(MD_ASIDE, ''))
+  if (!explicit && MD_REF_BEFORE.test(line.slice(0, start))) return undefined // Bitwarden `NAME` `next thing`
+  const value = m[2]!.trim()
+  if (MD_NAME.test(value) || mdNotSecret(value)) return undefined
+  return { value, at: end + m[0].length - m[2]!.length - 2 }
+}
+
 /**
  * Values of a Markdown access note, as an env generator script reads them.
  *
- * A line holding a backticked secret NAME (`SHOP_PROD_PASSWORD_ACME`)
- * gives that name the last backticked token after it. Any other backticked
- * token is skipped when an identity word (логин, host, path, github …) stands
- * closest before it or it reads as a path, file, command, login or label;
- * otherwise it counts when the words before it name a credential (пароль,
- * token, key …), when only a separator parts it from such a context or from a
- * login (`user` / `pass`), or when it looks random on its own (a generated
- * password in a table row). A plain `password: value` line is read too.
+ * A backticked secret NAME (`SHOP_PROD_PASSWORD_ACME`) gives that name the
+ * backticked token bound to it: right after it, with only separators and
+ * parenthetical asides between (`NAME`: `v`, `NAME` — `v`, `NAME` (юзер
+ * `x`) — `v`, a table cell `NAME` | `v`), or inside the same backticks
+ * (`NAME=v`). A NAME after Bitwarden, bws, sec or an arrow, with no `:` or
+ * `=` after it, is a pointer to where the value is kept: it names no value.
+ * Every other backticked token, on any line, is skipped when an identity word
+ * (логин, host, path, github …) stands closest before it or it reads as a
+ * path, file, command, login or label; otherwise it counts when the words
+ * before it name a credential (пароль, token, key …), when only a separator
+ * parts it from such a context or from a login (`user` / `pass`), or when it
+ * looks random on its own (a generated password in a table row). A plain
+ * `password: value` line is read too. A NAME token never gives context: a
+ * pointer `…_PASSWORD_…` does not make the next cell a password.
  */
 export function parseMarkdownSecrets(text: string, label: string): Secret[] {
   const out: Secret[] = []
@@ -1122,14 +1151,25 @@ export function parseMarkdownSecrets(text: string, label: string): Secret[] {
     for (const m of str.matchAll(re)) at = m.index! + m[0].length
     return at
   }
-  for (const line of text.split(/\r?\n/)) {
-    const toks = [...line.matchAll(/`([^`\n]+)`/g)]
-    const named = toks.findIndex(m => /^[A-Z][A-Z0-9_]{2,}$/.test(m[1]!.trim()) && isSecretName(m[1]!.trim()))
-    if (named >= 0) {
-      const name = toks[named]![1]!.trim()
-      const value = toks.slice(named + 1).map(m => m[1]!.trim()).reverse().find(t => !/^[A-Z][A-Z0-9_]{2,}$/.test(t))
-      if (value !== undefined && !mdNotSecret(value)) out.push(...secretsFromPairs([[name, value]]))
-      continue
+  for (const rawLine of text.split(/\r?\n/)) {
+    const toks = [...rawLine.matchAll(/`([^`\n]+)`/g)]
+    const taken = new Set<number>()
+    let line = rawLine
+    for (const t of toks) {
+      const nm = MD_NAME.exec(t[1]!.trim())
+      if (!nm || !isSecretName(nm[1]!)) continue
+      const start = t.index!
+      const end = start + t[0].length
+      line = line.slice(0, start + 1) + ' '.repeat(end - start - 2) + line.slice(end - 1) // its words give no context below
+      taken.add(start)
+      if (nm[2] !== undefined) {
+        out.push(...secretsFromPairs([[nm[1]!, nm[2].trim()]]))
+        continue
+      }
+      const bound = mdBoundValue(rawLine, start, end)
+      if (!bound) continue
+      taken.add(bound.at)
+      out.push(...secretsFromPairs([[nm[1]!, bound.value]]))
     }
     let from = 0
     let prevLogin = false
@@ -1137,6 +1177,10 @@ export function parseMarkdownSecrets(text: string, label: string): Secret[] {
       const tok = m[1]!.trim()
       const lead = line.slice(from, m.index!).slice(-60)
       from = m.index! + m[0].length
+      if (taken.has(m.index!) || /^[A-Z][A-Z0-9]*(_[A-Z0-9]+)+$/.test(tok)) {
+        prevLogin = false
+        continue // a NAME (SHOP_STAND_ADMIN_LOGIN) is a label or a pointer, never a value
+      }
       const login = MD_LOGIN_WORD.test(lead)
       const afterLogin = prevLogin
       prevLogin = login

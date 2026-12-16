@@ -44,6 +44,7 @@ export const FAKE = {
   mdLogin: 'Pw4dima77',
   mdNamed: 'Kn1g-Prod-Fake-88',
   mdPlain: 'Pl41n-Fake-Pass',
+  mdBound: 'realvalue123',
   // review 2026-10-04 (F2): shapes the rules missed with an empty index
   shape: 'Fk3-gr3p-PASS-77',
   shapeOld: 'old1-Fake-x9z',
@@ -117,6 +118,14 @@ export const ACCESS_MD = [
   '- Туннель прячет (`app_setting`, `app_user*`); скрипт `bin/acme-env` пишет пароли в env',
   '- ssh с опцией `ServerAliveInterval=30`, ключ для туннеля `shop-tunnel-key`',
   `password: ${FAKE.mdPlain}`,
+  // A NAME that only points to Bitwarden names no value: the db names, logins and key comments around it stay plain.
+  '| shop copy | `dbph` → `127.0.0.1:3308` | `alice@203.0.113.9` + `127.0.0.1:3306` | MariaDB 10.6 | `shopdb` | `alice` / Bitwarden `STAGE_MARIADB_PASSWORD_ALICE` |',
+  '  - `alice` (Bitwarden `STAGE_MARIADB_PASSWORD_ALICE`) — ALL на `shopdb` и `supplierdb`, лимит 10 коннектов',
+  '  - `supplierdb` (Bitwarden `STAGE_MARIADB_PASSWORD_SUPPLIERS`) — сервисный: ALL на `supplierdb`, только DML на `shopdb`',
+  '- Логин и пароль — Bitwarden `STAGE_ADMIN_LOGIN` / `STAGE_ADMIN_PASSWORD` (dev: `STAGE_DEV_ADMIN_PASSWORD`).',
+  '- У `dbtunnel` ключ `dev:buildbox`, ключ ноута (`dev:alice-laptop`)',
+  '| `SHOP_DATABASE_URL` | копия базы магазина | сервисный юзер `supplierdb` тестовой MariaDB |',
+  `- \`TOKEN\`: \`${FAKE.mdBound}\``,
   '',
 ].join('\n')
 

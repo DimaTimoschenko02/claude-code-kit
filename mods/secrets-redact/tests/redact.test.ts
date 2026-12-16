@@ -2,7 +2,7 @@ import type { On, SessionAppendResult, ToolCallResult } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import { ACCESS_MD, CLEAN, ENV_EXAMPLE, ENV_FILE, FAKE, LEAKS, PROC_ENV, ZSHENV } from './fixtures'
-import { EMPTY_INDEX, buildIndex, hasPlaceholder, isKnownCandidate, placeholder, redactText } from '../hooks/redact'
+import { EMPTY_INDEX, buildIndex, hasPlaceholder, isKnownCandidate, parseMarkdownSecrets, placeholder, redactText } from '../hooks/redact'
 
 const HOME = '/home/fake'
 const PROJ = '/work/proj'
@@ -283,6 +283,29 @@ describe('leaks are hidden, names stay', () => {
   test('extraFiles: values from an access note count as known', { options: { extraFiles: [ACCESS] } }, async ($, on) => {
     const w = world(on)
     expect(norm(stdoutOf(await bash($, w, `admin pass is ${FAKE.accessMd} ok`, 'echo')))).toBe('admin pass is ‹secret:ADMIN_PASSWORD› ok')
+  })
+
+  test('access note: a NAME that points to Bitwarden names no value; a db name, a login and a key comment beside it stay plain', { options: { extraFiles: [ACCESS] } }, async ($, on) => {
+    const w = world(on)
+    const text = 'use shopdb and supplierdb as alice; keys dev:buildbox dev:alice-laptop; STAGE_ADMIN_LOGIN set\n'
+    expect(stdoutOf(await bash($, w, text, 'echo'))).toBe(text)
+    expect(norm(stdoutOf(await bash($, w, `token is ${FAKE.mdBound} ok`, 'echo')))).toBe('token is ‹secret:TOKEN› ok')
+  })
+
+  test('access note parser: a value counts only when it is bound to its NAME', () => {
+    const names = (md: string) => parseMarkdownSecrets(md, 'access.md').map(s => `${s.name}=${s.value}`)
+    // pointers: no value on the line, whatever comes after
+    expect(names(ACCESS_MD.split('\n').filter(l => /Bitwarden|dev:|SHOP_DATABASE_URL/.test(l)).join('\n'))).toEqual([])
+    expect(names('- see Bitwarden `SHOP_API_TOKEN` `shopfront-prod`')).toEqual([])
+    expect(names('- sec `SHOP_API_TOKEN` → `shopfront`, bws `MAIL_PASSWORD` — `mailbox77`')).toEqual([])
+    // bound: right after the name, with separators or an aside between, or inside the backticks
+    expect(names('- `TOKEN`: `realvalue123`')).toEqual(['TOKEN=realvalue123'])
+    expect(names('| `DB_PASSWORD` | `s3cretWord9` |')).toEqual(['DB_PASSWORD=s3cretWord9'])
+    expect(names('- `SHOP_PROD_PASSWORD_ACME` (юзер `acme_ro`) — `Kn1g-Prod-Fake-88`')).toEqual(['SHOP_PROD_PASSWORD_ACME=Kn1g-Prod-Fake-88'])
+    expect(names('- env `API_TOKEN=Zq8xLm2Rt5Vw` in the unit')).toEqual(['API_TOKEN=Zq8xLm2Rt5Vw'])
+    expect(names('- Bitwarden `MAIL_PASSWORD`: `mailbox77`')).toEqual(['MAIL_PASSWORD=mailbox77'])
+    // a value described in prose after the name is still found by its credential word
+    expect(names('- `DB_PASSWORD` — пароль от базы: `Hq7-long-Pass`')).toEqual(['access.md=Hq7-long-Pass'])
   })
 
   test('without extraFiles the access note is not read', async ($, on) => {
