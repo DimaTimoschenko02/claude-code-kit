@@ -47,7 +47,17 @@ per folder and per machine; the script approves the owner's own hooks instead. I
 the hash. Approved: `$CODEX_HOME/hooks.json`; a project `.codex/hooks.json` that git tracks clean with its last commit
 by this machine's `user.email`; outside git, a folder marked `trust_level = "trusted"` in Codex. Foreign clones,
 plugins and managed hooks are left alone. Projects come from Codex's `[projects.*]`, `~/.claude.json` and `--cwd`;
-a stamp of the hooks files skips the app-server (about 1.5 s) when nothing changed that day. By hand:
+a stamp of the hooks files skips Codex entirely when nothing changed that day.
+
+An app-server reads a chat's hooks once, when it loads the chat, and again only when it reloads its own config.
+Codex Desktop keeps one app-server running for weeks as a daemon, so a private app-server's write never reaches
+the chats the daemon already holds: a new hook stays silent there and a removed one keeps running. When the daemon's
+control socket `$CODEX_HOME/app-server-control/app-server-control.sock` exists, the script therefore talks to the
+daemon itself through `codex app-server proxy` (a byte relay; the socket speaks WebSocket) and its `config/batchWrite`
+carries `reloadUserConfig`, so every open chat re-reads its hooks. A change with nothing to trust, such as a removed
+hook, still sends one batchWrite with no edits for the reload; so does the first run after a stamp that an older copy
+or a private app-server wrote. A daemon that does not answer leaves the work to a private app-server, with a line on
+stderr. By hand:
 `node codex-roles/codex-hooks-trust.mjs [--cwd <dir>]... [--dry-run] [--force]`; `CODEX_HOOKS_TRUST=off` keeps the
 sync hook from starting it.
 

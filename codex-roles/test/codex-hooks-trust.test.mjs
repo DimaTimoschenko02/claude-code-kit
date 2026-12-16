@@ -8,20 +8,80 @@ import { fileURLToPath } from 'node:url';
 
 const SCRIPT = join(dirname(fileURLToPath(import.meta.url)), '..', 'codex-hooks-trust.mjs');
 
-// A stand-in `codex app-server`: answers initialize, hooks/list from FAKE_HOOKS, and logs every request to FAKE_LOG.
-const FAKE = `
+// A stand-in `codex`. `app-server`: answers initialize and hooks/list (from FAKE_HOOKS) as JSON lines on stdio.
+// `app-server proxy`: the running daemon's control socket as the proxy relays it, an HTTP upgrade and then WebSocket
+// frames. There every answer comes after a ping and in two fragments, the hooks/list answer is padded past 64 KiB and
+// follows a server request reusing the asked id, so the script's framing and id matching are exercised.
+// FAKE_PROXY_DEAD makes the proxy fail the way it does on a socket nobody listens on. Every request is logged to
+// FAKE_LOG with the mode it came through.
+const FAKE = String.raw`
 import { appendFileSync } from 'node:fs';
+import { createHash } from 'node:crypto';
 import { createInterface } from 'node:readline';
 const hooks = JSON.parse(process.env.FAKE_HOOKS);
-createInterface({ input: process.stdin }).on('line', (line) => {
-  const msg = JSON.parse(line);
-  appendFileSync(process.env.FAKE_LOG, line + '\\n');
-  if (msg.id == null) return;
-  const result = msg.method === 'hooks/list'
-    ? { data: msg.params.cwds.map((cwd) => ({ cwd, hooks: hooks.filter((h) => h.cwd === undefined || h.cwd === cwd), errors: [], warnings: [] })) }
-    : {};
-  process.stdout.write(JSON.stringify({ id: msg.id, result }) + '\\n');
-});
+const proxy = process.argv.includes('proxy');
+const log = (entry) => appendFileSync(process.env.FAKE_LOG, JSON.stringify(entry) + '\n');
+if (proxy && process.env.FAKE_PROXY_DEAD) {
+  process.stderr.write('Error: failed to connect to socket: Connection refused\n');
+  process.exit(1);
+}
+function answer(msg) {
+  if (msg.method !== 'hooks/list') return { id: msg.id, result: {} };
+  const data = msg.params.cwds.map((cwd) => ({ cwd, hooks: hooks.filter((h) => h.cwd === undefined || h.cwd === cwd), errors: [], warnings: [] }));
+  return { id: msg.id, result: proxy ? { data, padding: 'x'.repeat(70000) } : { data } };
+}
+if (!proxy) {
+  createInterface({ input: process.stdin }).on('line', (line) => {
+    const msg = JSON.parse(line);
+    log({ ...msg, mode: 'app-server' });
+    if (msg.id != null) process.stdout.write(JSON.stringify(answer(msg)) + '\n');
+  });
+} else {
+  const frame = (first, data) => {
+    const n = data.length;
+    const head = n < 126 ? Buffer.from([first, n]) : n < 65536 ? Buffer.from([first, 126, n >> 8, n & 255]) : Buffer.alloc(10);
+    if (n >= 65536) { head[0] = first; head[1] = 127; head.writeBigUInt64BE(BigInt(n), 2); }
+    return Buffer.concat([head, data]);
+  };
+  const send = (text) => {
+    const data = Buffer.from(text);
+    const cut = data.length >> 1;
+    process.stdout.write(Buffer.concat([frame(0x89, Buffer.from('ping')), frame(0x01, data.subarray(0, cut)), frame(0x80, data.subarray(cut))]));
+  };
+  let buf = Buffer.alloc(0);
+  let upgraded = false;
+  process.stdin.on('data', (chunk) => {
+    buf = Buffer.concat([buf, chunk]);
+    if (!upgraded) {
+      const end = buf.indexOf('\r\n\r\n');
+      if (end < 0) return;
+      const key = /sec-websocket-key:\s*(\S+)/i.exec(buf.subarray(0, end).toString())[1];
+      const accept = createHash('sha1').update(key + '258EAFA5-E914-47DA-95CA-C5AB0DC85B11').digest('base64');
+      process.stdout.write('HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ' + accept + '\r\n\r\n');
+      upgraded = true;
+      buf = buf.subarray(end + 4);
+    }
+    while (buf.length >= 6) {
+      let n = buf[1] & 0x7f;
+      let at = 2;
+      if (n === 126) { n = buf.readUInt16BE(2); at = 4; } else if (n === 127) { if (buf.length < 10) return; n = Number(buf.readBigUInt64BE(2)); at = 10; }
+      if (!(buf[1] & 0x80)) throw new Error('client frame not masked');
+      if (buf.length < at + 4 + n) return;
+      const mask = buf.subarray(at, at + 4);
+      const data = Buffer.from(buf.subarray(at + 4, at + 4 + n));
+      for (let i = 0; i < n; i++) data[i] ^= mask[i & 3];
+      const op = buf[0] & 0x0f;
+      buf = buf.subarray(at + 4 + n);
+      if (op === 10) { log({ mode: 'proxy', pong: data.toString() }); continue; }
+      if (op === 8) { log({ mode: 'proxy', close: true }); continue; }
+      const msg = JSON.parse(data.toString());
+      log({ ...msg, mode: 'proxy' });
+      if (msg.id == null) continue;
+      if (msg.method === 'hooks/list') send(JSON.stringify({ id: msg.id, method: 'item/tool/requestUserInput', params: {} }));
+      send(JSON.stringify(answer(msg)));
+    }
+  });
+}
 `;
 
 const git = (cwd, ...args) => spawnSync('git', ['-C', cwd, ...args], { encoding: 'utf8' });
@@ -59,18 +119,27 @@ function world(t) {
     currentHash: `sha256:${event}`, isManaged: false, ...extra,
   });
   const log = join(root, 'requests.jsonl');
+  const env = {};
   const run = (hooks, ...args) => {
     const result = spawnSync(process.execPath, [SCRIPT, ...args], {
       encoding: 'utf8',
-      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, CODEX_BIN: fake, FAKE_HOOKS: JSON.stringify(hooks), FAKE_LOG: log },
+      env: { ...process.env, HOME: home, USERPROFILE: home, CODEX_HOME: codexHome, CODEX_BIN: fake, FAKE_HOOKS: JSON.stringify(hooks), FAKE_LOG: log, ...env },
     });
     let requests = [];
     try { requests = readFileSync(log, 'utf8').trim().split('\n').map((l) => JSON.parse(l)); } catch { /* none */ }
     rmSync(log, { force: true });
     return { ...result, requests, written: requests.find((r) => r.method === 'config/batchWrite')?.params };
   };
-  return { root, home, codexHome, project, configure, hook, run };
+  // A running daemon shows itself by its control socket; the stand-in proxy only needs the path to exist.
+  const daemon = () => {
+    mkdirSync(join(codexHome, 'app-server-control'), { recursive: true });
+    writeFileSync(join(codexHome, 'app-server-control', 'app-server-control.sock'), '');
+  };
+  const stamp = () => JSON.parse(readFileSync(join(codexHome, 'hooks-trust.stamp.json'), 'utf8'));
+  return { root, home, codexHome, env, project, configure, hook, run, daemon, stamp };
 }
+
+const calls = (result) => result.requests.filter((r) => r.method);
 
 await test('trusts the user hooks file and hooks the owner committed, never a foreign or uncommitted one', (t) => {
   const w = world(t);
@@ -165,4 +234,83 @@ await test('a missing or failing app-server never fails the caller badly', (t) =
   });
   assert.equal(result.status, 1);
   assert.match(result.stderr, /codex-hooks-trust: initialize/);
+});
+
+await test('without a daemon a private app-server takes the calls and nothing is reloaded', (t) => {
+  const w = world(t);
+  const own = w.project('own');
+  w.configure({ claudeProjects: [own] });
+  const trusted = [w.hook(join(own, '.codex', 'hooks.json'), 'stop', 'trusted')];
+  const alone = w.run(trusted);
+  assert.equal(alone.status, 0, alone.stderr);
+  assert.ok(calls(alone).length > 0 && calls(alone).every((r) => r.mode === 'app-server'));
+  assert.equal(alone.written, undefined, 'a private app-server has no open chats to reload');
+  assert.doesNotMatch(alone.stdout, /reloaded/);
+  assert.equal(w.stamp().daemon, false);
+});
+
+await test('a running daemon gets the calls through the proxy, so its open chats reload their hooks', (t) => {
+  const w = world(t);
+  const own = w.project('own');
+  w.configure({ claudeProjects: [own] });
+  w.daemon();
+  const hooks = [w.hook(join(own, '.codex', 'hooks.json'), 'pre_tool_use')];
+  const dry = w.run(hooks, '--dry-run');
+  assert.equal(dry.written, undefined);
+  assert.match(dry.stdout, /would trust: .*own/);
+  assert.match(dry.stdout, /would reload: open chats/);
+  const result = w.run(hooks);
+  assert.equal(result.status, 0, result.stderr);
+  assert.ok(calls(result).every((r) => r.mode === 'proxy'), 'every call went to the daemon');
+  assert.ok(result.requests.some((r) => r.pong === 'ping'), 'a ping got its pong');
+  assert.equal(result.written.reloadUserConfig, true);
+  assert.deepEqual(result.written.edits[0].value, { [hooks[0].key]: { trusted_hash: 'sha256:pre_tool_use' } });
+  assert.match(result.stdout, /trusted: .*own/);
+  assert.match(result.stdout, /reloaded: open chats/);
+  assert.equal(w.stamp().daemon, true);
+  assert.equal(w.run(hooks).requests.length, 0, 'an unchanged set after a delivered reload is stamped');
+});
+
+await test('a removed hook leaves nothing to trust, yet the daemon reloads: one batchWrite with no edits', (t) => {
+  const w = world(t);
+  const own = w.project('own');
+  w.configure({ claudeProjects: [own] });
+  w.daemon();
+  const hooks = [w.hook(join(own, '.codex', 'hooks.json'), 'stop', 'trusted')];
+  assert.deepEqual(w.run(hooks).written, { edits: [], reloadUserConfig: true });
+  writeFileSync(join(own, '.codex', 'hooks.json'), '{"hooks":{"Stop":[]}}\n');
+  git(own, 'commit', '-q', '-am', 'remove a hook');
+  const after = w.run([]);
+  assert.deepEqual(after.written, { edits: [], reloadUserConfig: true });
+  assert.match(after.stdout, /reloaded: open chats/);
+});
+
+await test('a stamp written without the daemon (an older copy, a private app-server) reloads the daemon once', (t) => {
+  const w = world(t);
+  const own = w.project('own');
+  w.configure({ claudeProjects: [own] });
+  const hooks = [w.hook(join(own, '.codex', 'hooks.json'), 'stop', 'trusted')];
+  w.run(hooks);
+  assert.equal(w.stamp().daemon, false);
+  w.daemon();
+  const once = w.run(hooks);
+  assert.ok(calls(once).every((r) => r.mode === 'proxy'));
+  assert.deepEqual(once.written, { edits: [], reloadUserConfig: true });
+  assert.equal(w.run(hooks).requests.length, 0);
+});
+
+await test('a daemon that does not answer leaves the work to a private app-server', (t) => {
+  const w = world(t);
+  const own = w.project('own');
+  w.configure({ claudeProjects: [own] });
+  w.daemon();
+  w.env.FAKE_PROXY_DEAD = '1';
+  const hooks = [w.hook(join(own, '.codex', 'hooks.json'), 'pre_tool_use')];
+  const result = w.run(hooks);
+  assert.equal(result.status, 0, result.stderr);
+  assert.match(result.stderr, /the running app-server did not answer \(initialize: proxy exited\)/);
+  assert.ok(calls(result).every((r) => r.mode === 'app-server'));
+  assert.deepEqual(Object.keys(result.written.edits[0].value), [hooks[0].key]);
+  assert.doesNotMatch(result.stdout, /reloaded/);
+  assert.equal(w.stamp().daemon, false, 'the next run tries the daemon again');
 });
