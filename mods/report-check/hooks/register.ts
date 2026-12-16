@@ -1,38 +1,45 @@
 // report-check: a named subagent's final report is checked before its caller gets it. A report that breaks a rule
-// (detect.ts) sends the agent back once per call with the reason; the second report always goes through. Every check is
-// a line in ~/.claude/state/report-check/log.jsonl, kept as learning data: what was sent back, and whether the second
-// report fixed it.
+// (detect.ts) sends the agent back once per call with the reason; the second report always goes through. When the second
+// report still breaks a rule, its caller gets a note naming the gap on top of the report (`agent.report`, both doors):
+// a reader's «не проверял» left after the bounce used to reach the caller unmarked and pass as a finished report. Every
+// check is a line in ~/.claude/state/report-check/log.jsonl, kept as learning data: what was sent back, whether the
+// second report fixed it, and whether the note went out.
 //
 // Two doors, both proven live on this build:
 // - `tool.call` on SubagentHandback (auto mode): `{ deny }` refuses the hand-back, nothing reaches the caller, the agent
 //   reads the reason and goes on.
 // - `classic.SubagentStop` (a turn that ended with text): `{ block }` makes the agent go on. After a hand-back the stop
 //   carries no report and a block does nothing, so it is skipped.
+// The note rides on `agent.report`, which every report of both doors passes before its caller reads it; the second
+// report's log rows wait for it there, so they say whether the note was delivered.
 
 import type { EngineInterface, Register } from 'claude-code'
 import { atom, update } from 'claude-code'
-import type { Bounce, ReportCheckRuns } from '../types'
+import type { LogRow, PendingNote, ReportCheckRuns } from '../types'
 import type { Finding, Rule, Via } from './detect'
-import { findings, findUnchecked, findStub, matchesAny, reasonText } from './detect'
+import { findings, findUnchecked, findStub, matchesAny, noteText, reasonText } from './detect'
 
 const COMMAND = 'report-check'
 const HANDBACK = 'SubagentHandback'
 const KEEP = 50
+/** A note whose report never came by (a run that ended outside our view) is logged undelivered after this long. */
+const STALE_MS = 30 * 60_000
 
 type Options = { readers: string; rules: Rule[] }
 let options: Options = { readers: '*reader', rules: ['stub', 'unchecked'] }
 
-const EMPTY: ReportCheckRuns = { bounced: {}, handedBack: [] }
+const EMPTY: ReportCheckRuns = { bounced: {}, handedBack: [], notes: {} }
 const RUNS_REF = { plugin: 'report-check', key: 'runs' } as const
 const RUNS = atom(RUNS_REF, EMPTY)
 const norm = (v: Partial<ReportCheckRuns> | undefined): ReportCheckRuns => ({
   bounced: v?.bounced !== undefined && typeof v.bounced === 'object' ? v.bounced : {},
   handedBack: Array.isArray(v?.handedBack) ? v.handedBack : [],
+  notes: v?.notes !== undefined && typeof v.notes === 'object' ? v.notes : {},
 })
 const change = ($: EngineInterface, fn: (v: ReportCheckRuns) => ReportCheckRuns): Promise<ReportCheckRuns> => update($, RUNS, v => fn(norm(v)))
 
 /** The newest KEEP entries of a record keyed by agent id. */
-const bounded = (r: Record<string, Bounce>): Record<string, Bounce> =>
+const bounded = <T extends { at: number }>(r: Record<string, T>): Record<string, T> =>
   Object.fromEntries(Object.entries(r).sort((a, b) => a[1].at - b[1].at).slice(-KEEP))
 
 // --- where things are --------------------------------------------------------------------------------------------------
@@ -79,23 +86,7 @@ async function isNamed($: EngineInterface, name: string): Promise<boolean> {
 
 // --- the log ----------------------------------------------------------------------------------------------------------
 
-type LogLine = {
-  ts: string
-  session: string
-  agent: string
-  agentId: string
-  via: Via
-  phase: 'first' | 'second'
-  rule: Rule | null
-  kind: string | null
-  bounced: boolean
-  /** Second report only: whether the rule it was sent back for no longer holds. */
-  fixed?: boolean
-  lines?: string[]
-  len: number
-  /** Background shells running when a turn ended (SubagentStop only). */
-  bgShells?: number
-}
+type LogLine = LogRow
 
 async function append($: EngineInterface, rows: LogLine[]): Promise<void> {
   if (rows.length === 0) return
@@ -108,6 +99,24 @@ async function append($: EngineInterface, rows: LogLine[]): Promise<void> {
   }
   const r = await $.process.run(['sh', '-c', 'mkdir -p "$(dirname "$1")" && cat >> "$1"', 'sh', w.logPath], { stdin: text, timeoutMs: 10_000 })
   if (r.exitCode !== 0) throw new Error(`log append failed: ${r.stderr.slice(0, 200)}`)
+}
+
+/** The second report's rows once its note went out (or could not): `noted` on each rule that still holds. */
+const marked = (rows: readonly LogRow[], noted: boolean): LogRow[] => rows.map(r => (r.fixed === false ? { ...r, noted } : r))
+
+/** Takes the pending notes `pick` chooses out of the state and logs them undelivered. */
+async function dropNotes($: EngineInterface, pick: (id: string, n: PendingNote) => boolean): Promise<void> {
+  let gone: PendingNote[] = []
+  await change($, v => {
+    gone = []
+    const keep: Record<string, PendingNote> = {}
+    for (const [id, n] of Object.entries(v.notes)) {
+      if (pick(id, n)) gone.push(n)
+      else keep[id] = n
+    }
+    return gone.length === 0 ? v : { ...v, notes: keep }
+  })
+  await append($, gone.flatMap(n => marked(n.rows, false)))
 }
 
 // --- one check --------------------------------------------------------------------------------------------------------
@@ -124,15 +133,18 @@ async function check($: EngineInterface, s: Seen): Promise<string | null> {
   const isReader = matchesAny(s.agent, options.readers)
   if (before !== undefined) {
     // the second report: never sent back; logged with whether each rule it broke still holds
-    const rows: LogLine[] = before.rules.map(rule => {
-      const still: Finding | null = rule === 'stub' ? findStub(s.text, s.via) : findUnchecked(s.text)
-      return { ...base, phase: 'second', rule, kind: still?.kind ?? null, bounced: false, fixed: still === null, ...(still === null ? {} : { lines: still.lines }) }
-    })
+    const seen = before.rules.map(rule => ({ rule, f: rule === 'stub' ? findStub(s.text, s.via) : findUnchecked(s.text) }))
+    const rows: LogLine[] = seen.map(({ rule, f }) => ({ ...base, phase: 'second', rule, kind: f?.kind ?? null, bounced: false, fixed: f === null, ...(f === null ? {} : { lines: f.lines }) }))
+    const still = seen.flatMap(({ f }): Finding[] => (f === null ? [] : [f]))
+    const at = await $.clock.now()
     await change($, v => {
       const { [s.agentId]: _gone, ...rest } = v.bounced
-      return { ...v, bounced: rest }
+      // a rule that still holds: the rows wait for the report to reach its caller with the note (agent.report)
+      const notes = still.length === 0 ? v.notes : bounded({ ...v.notes, [s.agentId]: { text: noteText(still), rows, at } })
+      return { ...v, bounced: rest, notes }
     })
-    await append($, rows)
+    if (still.length === 0) await append($, rows)
+    await dropNotes($, (id, n) => id !== s.agentId && at - n.at > STALE_MS)
     return null
   }
   const found = findings(s.text, { via: s.via, rules: options.rules, isReader })
@@ -228,6 +240,35 @@ export const register: Register = (on, opts) => {
     } catch (err) {
       $.ui.log(`report-check: hand-back not checked: ${String(err)}`, { to: 'debug' })
     }
+    return next(e)
+  })
+
+  // Every report of every agent passes here once, before its caller reads it: only a run with a note waiting is touched.
+  on('agent.report', async ($, e, next) => {
+    const r = await next(e)
+    try {
+      let note: PendingNote | undefined
+      await change($, v => {
+        note = v.notes[e.agentId]
+        if (note === undefined) return v
+        const { [e.agentId]: _gone, ...rest } = v.notes
+        return { ...v, notes: rest }
+      })
+      const pending = note as PendingNote | undefined
+      if (pending === undefined) return r
+      const delivered = r.consumed === undefined && r.text.trim() !== ''
+      const out = delivered ? { ...r, text: `${pending.text}\n\n---\n\n${r.text}` } : r
+      await append($, marked(pending.rows, delivered)).catch(err => $.ui.log(`report-check: log not written: ${String(err)}`, { to: 'debug' }))
+      return out
+    } catch (err) {
+      $.ui.log(`report-check: report not annotated: ${String(err)}`, { to: 'debug' })
+      return r
+    }
+  })
+
+  // A note whose report never came by goes to the log undelivered rather than vanish with the session.
+  on('session.end', async ($, e, next) => {
+    await dropNotes($, () => true).catch(err => $.ui.log(`report-check: pending notes not logged: ${String(err)}`, { to: 'debug' }))
     return next(e)
   })
 

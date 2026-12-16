@@ -188,3 +188,23 @@ export function reasonText(found: readonly Finding[], via: Via): string {
   const tail = via === 'handback' ? 'Потом сдай отчёт целиком через SubagentHandback.' : 'Потом верни отчёт целиком.'
   return `${SOURCE}: ${head}: ${parts.join('\n\n')}\n\n${tail}`
 }
+
+// --- what the caller is told ------------------------------------------------------------------------------------------
+
+/**
+ * The note a caller gets on top of a second report that still breaks a rule. No second bounce (it costs another full
+ * turn, and the agent already ignored the reason once): the gap goes to the one who decides what to do with the report.
+ */
+export function noteText(still: readonly Finding[]): string {
+  const parts: string[] = []
+  for (const f of still) {
+    if (f.kind === 'pointer') parts.push('отчёт после возврата всё ещё только ссылается на текст выше — итога в нём нет, считай его несданным.')
+    else if (f.kind === 'wait') parts.push('отчёт после возврата всё ещё ждёт фоновую работу вместо итога — результата в нём нет, считай его несданным.')
+    else {
+      const shown = f.lines.slice(0, MAX_PLACES).map(l => `- ${l.replace(/^([-*+]|\d+[.)])\s+/, '')}`)
+      const more = f.lines.length > MAX_PLACES ? [`- …и ещё ${f.lines.length - MAX_PLACES}`] : []
+      parts.push(['после возврата в отчёте остались места без ошибки закрытой двери — считай их непроверенными:', ...shown, ...more].join('\n'))
+    }
+  }
+  return `report-check (проверка отчётов, её поставил владелец; агента уже возвращали один раз): ${parts.join('\n')}`
+}

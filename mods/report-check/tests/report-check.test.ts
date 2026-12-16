@@ -9,7 +9,7 @@ const ROOT = `${HOME}/proj/shop`
 const LOG = `${HOME}/.claude/state/report-check/log.jsonl`
 const OPTIONS = { readers: '*reader', rules: 'stub,unchecked' }
 
-type World = { files: Map<string, string>; agents: AgentInfo[] }
+type World = { files: Map<string, string>; agents: AgentInfo[]; consume: boolean }
 
 function world(on: On): World {
   const w: World = {
@@ -19,6 +19,7 @@ function world(on: On): World {
       [`${HOME}/.claude/agents/mod-builder.md`, '---\nname: mod-builder\n---\n'],
     ]),
     agents: [],
+    consume: false,
   }
   mock.env(on, { HOME })
   mock.clock(on, { now: Date.UTC(2026, 11, 8, 12, 0) })
@@ -41,6 +42,8 @@ function world(on: On): World {
   on('session.start', (_$, e) => ({ cwd: e.cwd }))
   on('tool.call', () => ({ result: { success: true, message: 'Report delivered to your caller.' } }) as never)
   on('classic.SubagentStop', () => ({}))
+  on('agent.report', (_$, e) => (w.consume ? { consumed: 'kept elsewhere' } : { text: e.text, review: 'off' as const }))
+  on('session.end', (_$, e) => ({ sessionId: e.sessionId }))
   return w
 }
 
@@ -50,6 +53,9 @@ const handBack = ($: Engine, agentId: string, message: string) =>
   $.tool.call({ tool: 'SubagentHandback', tool_use_id: `toolu_${agentId}_${message.length}`, agentId, message } as never) as Promise<{ deny?: string }>
 const stop = ($: Engine, agentId: string, type: string, text: string, active = false) =>
   $.classic.SubagentStop({ agent_id: agentId, agent_type: type, agent_transcript_path: '/tmp/x.jsonl', stop_hook_active: active, last_assistant_message: text, background_tasks: [] })
+/** The report as its caller gets it, after every hook of `agent.report`. */
+const report = async ($: Engine, agentId: string, type: string, text: string): Promise<string | undefined> =>
+  (await $.agent.report({ agentId, subagentType: type, provider: { plugin: 'engine', tier: 'core' } as never, status: 'completed', text })).text
 const log = (w: World): Record<string, unknown>[] =>
   (w.files.get(LOG) ?? '').split('\n').filter(l => l !== '').map(l => JSON.parse(l) as Record<string, unknown>)
 
@@ -76,7 +82,8 @@ describe('a hand-back (auto mode)', () => {
     spawn(w, 'a1', 'shop-coder')
     expect((await handBack($, 'a1', 'Жду завершения.')).deny).toBeDefined()
     expect((await handBack($, 'a1', 'Жду уведомления.')).deny).toBeUndefined()
-    expect(log(w).at(-1)).toMatchObject({ phase: 'second', rule: 'stub', fixed: false, kind: 'wait' })
+    expect(await report($, 'a1', 'shop-coder', 'Жду уведомления.')).toContain('отчёт после возврата всё ещё ждёт фоновую работу')
+    expect(log(w).at(-1)).toMatchObject({ phase: 'second', rule: 'stub', fixed: false, kind: 'wait', noted: true })
   })
 
   test('a reader\'s unchecked places are listed in the reason; a coder with the same text passes', { options: OPTIONS }, async ($, on) => {
@@ -178,5 +185,100 @@ describe('options and the command', () => {
     expect(out.text).toContain('~/.claude/state/report-check/log.jsonl')
     expect(out.text).toContain('stub: вернул 1, второй отчёт исправил 1 из 1')
     expect(out.text).toContain('shop-coder stub/wait: interim: waiting')
+  })
+})
+
+// The owner's case: a reader sent back for «не проверял» comes back with the gaps still there. No second bounce; its
+// caller gets the gaps on top of the report, so it cannot take the report as complete.
+describe('a second report that still leaves gaps reaches its caller with a note', () => {
+  const GAPS = [
+    'Наценка считается в `price.ts:40`.',
+    '- Крон пересчёта не проверял.',
+    '- Живой магазин не открывал.',
+  ].join('\n')
+  const NOTE = 'report-check (проверка отчётов, её поставил владелец; агента уже возвращали один раз): после возврата в отчёте остались места без ошибки закрытой двери — считай их непроверенными:'
+
+  test('hand-back: the second report goes through and its caller reads the gaps first', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    expect((await handBack($, 'r1', GAPS)).deny).toBeDefined()
+    expect((await handBack($, 'r1', GAPS)).deny).toBeUndefined()
+    const got = await report($, 'r1', 'shop-reader', GAPS)
+    expect(got).toBe(`${NOTE}\n- Крон пересчёта не проверял.\n- Живой магазин не открывал.\n\n---\n\n${GAPS}`)
+    expect(log(w).map(r => [r.via, r.phase, r.bounced, r.fixed, r.noted])).toEqual([
+      ['handback', 'first', true, undefined, undefined],
+      ['handback', 'second', false, false, true],
+    ])
+  })
+
+  test('turn-end: the stop that answers the block goes through and the final text carries the note', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    expect(((await stop($, 's1', 'shop-reader', GAPS)) as { block?: string }).block).toContain('отчёт возвращён тебе')
+    expect(((await stop($, 's1', 'shop-reader', GAPS, true)) as { block?: string }).block).toBeUndefined()
+    const got = await report($, 's1', 'shop-reader', GAPS)
+    expect(got?.startsWith(NOTE)).toBe(true)
+    expect(got?.endsWith(GAPS)).toBe(true)
+    expect(log(w).at(-1)).toMatchObject({ via: 'stop', phase: 'second', rule: 'unchecked', fixed: false, noted: true })
+  })
+
+  test('a second report that fixed the gaps reaches its caller untouched, logged at once with no note field', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    await handBack($, 'r1', GAPS)
+    const fixed = 'Наценка считается в `price.ts:40`. Крон пересчёта: `crontab -l` — `0 3 * * * recalc`.'
+    expect((await handBack($, 'r1', fixed)).deny).toBeUndefined()
+    expect(log(w).at(-1)).toMatchObject({ phase: 'second', fixed: true })
+    expect(log(w).at(-1)?.noted).toBeUndefined()
+    expect(await report($, 'r1', 'shop-reader', fixed)).toBe(fixed)
+  })
+
+  test('only the run that was sent back gets a note; a first report with gaps is bounced, not noted', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    spawn(w, 'r2', 'shop-reader')
+    await handBack($, 'r1', GAPS)
+    await handBack($, 'r1', GAPS)
+    expect(await report($, 'r2', 'shop-reader', 'Готово.')).toBe('Готово.')
+    expect((await report($, 'r1', 'shop-reader', GAPS))?.startsWith(NOTE)).toBe(true)
+    // the note is spent: a later report of the same run is not marked again
+    expect(await report($, 'r1', 'shop-reader', GAPS)).toBe(GAPS)
+  })
+
+  test('more than five places: five shown, the rest counted', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    const many = Array.from({ length: 7 }, (_, i) => `- Файл ${i + 1} не открывал.`).join('\n')
+    await handBack($, 'r1', many)
+    await handBack($, 'r1', many)
+    const got = (await report($, 'r1', 'shop-reader', many)) ?? ''
+    expect(got).toContain('- Файл 5 не открывал.\n- …и ещё 2\n\n---')
+    expect(got.slice(0, got.indexOf('---'))).not.toContain('Файл 6')
+  })
+
+  test('a report another hook took is logged as not noted', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    await handBack($, 'r1', GAPS)
+    await handBack($, 'r1', GAPS)
+    w.consume = true
+    await report($, 'r1', 'shop-reader', GAPS)
+    expect(log(w).at(-1)).toMatchObject({ phase: 'second', fixed: false, noted: false })
+  })
+
+  test('a note whose report never came is logged undelivered when the session ends', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    await start($)
+    spawn(w, 'r1', 'shop-reader')
+    await handBack($, 'r1', GAPS)
+    await handBack($, 'r1', GAPS)
+    expect(log(w).length).toBe(1)
+    await $.session.end({ reason: 'other', sessionId: 'abcd1234-0000-0000-0000-000000000000' } as never)
+    expect(log(w).at(-1)).toMatchObject({ phase: 'second', fixed: false, noted: false })
   })
 })
