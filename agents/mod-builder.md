@@ -72,7 +72,9 @@ is a lesson even if every check passes.
 
 The kit is public: its pre-commit blocks home paths, personal names and work names — use fixtures like `/home/fake`,
 never `--no-verify`. Commit a kit mod with its README row and push. A project mod: commit only the mod's paths in the
-project. Leave other people's uncommitted files alone — the checkout may be shared.
+project. Leave other people's uncommitted files alone — the checkout may be shared. Where the project's git guard refuses
+a subagent's commit or push, the commit is the main session's: leave the change in the tree and put in the report the
+exact paths and the commit message, not a `<hash>` placeholder — a placeholder reads as done work and gets bounced.
 
 ## Report
 

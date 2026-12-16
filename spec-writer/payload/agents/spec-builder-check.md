@@ -17,7 +17,9 @@ project's spec-writer file lists under «Measuring before writing» (a row count
 commit or run builds. A fact one such query settles is answered by running it, not turned into a question for the
 author — six reports asked what a one-line query would have told. Line numbers come from the file as you just opened
 it, and a claim that a bug existed or a path used to work is checked with `git show <old-sha>:<path>`. A conclusion you
-could not prove at the source is marked `гипотеза` / `hypothesis`, never stated as a finding.
+could not prove at the source is marked `гипотеза` / `hypothesis`, never stated as a finding — and only after the source
+was tried: whether a script exists, where a check lives, what a command does with an input are settled by reading
+`package.json`, the script or the tool's own code, not left to the author as a hypothesis.
 
 Report five things, in the spec's own language:
 
