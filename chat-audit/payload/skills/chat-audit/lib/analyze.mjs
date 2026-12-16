@@ -302,8 +302,8 @@ function printReport(r, sections) {
   if (has('fails')) table('failures', r.failures, (x) => `${String(x.count).padStart(5)}  ${x.error}`);
   if (has('reads')) table('files re-read across sessions (memory candidates)', r.rereadFiles,
     (x) => `${String(x.reads).padStart(5)}  [${x.sessions} sess] ${x.file}`);
-  if (has('skills')) table('skills invoked', r.skills, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
-  if (has('agents')) table('agents spawned', r.agents, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
+  if (has('skills')) table('skills invoked (main-session transcripts only, subagent transcripts not counted)', r.skills, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
+  if (has('agents')) table('agents spawned (main-session transcripts only)', r.agents, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
   if (has('friction')) {
     table('hook blocks', r.friction.blocks, (x) => `${String(x.count).padStart(5)}  ${x.hook} — ${x.reason || ''}`);
     if (r.friction.classifierDenials || r.friction.classifierOutages) {
@@ -322,6 +322,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     days: arg('days') ? Number(arg('days')) : null,
     top: Number(arg('top', 25)),
   });
+  if (!r.scanned.sessions) { console.error('analyze: 0 sessions scanned — wrong project, window or path; refusing to report an empty result'); process.exitCode = 3; }
   if (process.argv.includes('--json')) console.log(JSON.stringify(r, null, 2));
   else printReport(r, (arg('section', 'all')).split(','));
 }

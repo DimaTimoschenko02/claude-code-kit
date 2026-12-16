@@ -22,7 +22,7 @@
 //
 // Usage:
 //   node memory-recall.mjs --project <dir> [--days 14] [--knowledge <dir,dir>] [--by user|agent] [--json]
-import fs from 'node:fs';
+import fs, { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { listSessions, findMemory } from './discover.mjs';
@@ -205,6 +205,8 @@ function main() {
   const opt = (n, d = null) => { const i = a.indexOf(`--${n}`); return i >= 0 ? a[i + 1] : d; };
   const project = path.resolve(opt('project', process.cwd()));
   const r = memoryRecall({ project, days: Number(opt('days', 14)), knowledge: opt('knowledge')?.split(','), by: opt('by') });
+  // A required collector with nothing to report is a broken run (wrong project, window or path), not an empty finding.
+  if (!r.sessions.length) { console.error('memory-recall: 0 sessions found for this project/window — refusing to report an empty result'); process.exitCode = 3; }
   if (a.includes('--json')) { console.log(JSON.stringify(r, null, 2)); return; }
   console.log(`knowledge: ${r.knowledgeFiles} files in ${r.roots.join(', ')}`);
   console.log(`sessions: ${r.sessionsScanned} scanned, ${r.sessionsTouchingModules} worked on a code module\n`);
@@ -221,4 +223,4 @@ function main() {
   console.log(`\nmodule knowledge nobody opened in the window: ${r.moduleKnowledgeUnread.join(', ') || '—'}`);
 }
 
-if (import.meta.url === pathToFileURL(process.argv[1]).href) main();
+if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) main();

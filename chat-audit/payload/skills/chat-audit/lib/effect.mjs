@@ -83,11 +83,31 @@ export function readLedger(file) {
   return raw.split('\n').filter(Boolean).map((l) => { try { return JSON.parse(l); } catch { return null; } });
 }
 
+/**
+ * One change line per id, deterministically: the first well-formed copy (a JSON object, type "change", non-empty id)
+ * wins; later copies are reported in `duplicates` (their ids) and never measured. Why (2026-12-16): 21 ids sat twice
+ * in a ledger, a later copy of C-148 had lost its regex backslashes (0 hits against 307), and one id got two verdicts.
+ * The ledger itself is never rewritten.
+ */
+export function changeRows(file) {
+  const raw = readLedger(file);
+  const rows = raw.filter((r) => r && r.type === 'change' && typeof r.id === 'string' && r.id);
+  const seen = new Set(), unique = [], duplicates = [];
+  rows.forEach((r) => { if (seen.has(r.id)) duplicates.push(r.id); else { seen.add(r.id); unique.push(r); } });
+  return { unique, duplicates, total: rows.length, malformed: raw.length - raw.filter((r) => r && typeof r === 'object').length };
+}
+
 /** Rewrite only the changed lines (Map id → row); every other line keeps its bytes — the ledger is append-only history. */
 function rewriteLines(file, changed) {
   const raw = fs.readFileSync(file, 'utf8').split('\n').filter(Boolean);
+  const done = new Set();   // only the first copy of a duplicated id — the one measure() reads
   const out = raw.map((l) => {
-    try { const o = JSON.parse(l); return o.type === 'change' && changed.has(o.id) ? JSON.stringify(changed.get(o.id)) : l; } catch { return l; }
+    try {
+      const o = JSON.parse(l);
+      if (o.type !== 'change' || !changed.has(o.id) || done.has(o.id)) return l;
+      done.add(o.id);
+      return JSON.stringify(changed.get(o.id));
+    } catch { return l; }
   });
   const tmp = `${file}.tmp-${process.pid}`;
   fs.writeFileSync(tmp, out.join('\n') + '\n');
@@ -694,15 +714,22 @@ export function gitChanges(project, hand, since) {
  * Measure ledger changes (and, unless `ids` or `git:false`, the rows from git). A global change is measured on every
  * project's transcripts, a project change on this project's. Returns ledger rows in ledger order, then git rows.
  */
-export function measure({ project, ledger, ids = null, now = Date.now(), git: useGit = true, days = GIT_DAYS, errors = null }) {
-  const hand = readLedger(ledger).filter((r) => r && r.type === 'change' && (!ids || ids.includes(r.id)));
-  const all = [...hand, ...(useGit && !ids ? gitChanges(project, readLedger(ledger).filter((r) => r && r.type === 'change'), now - days * DAY) : [])];
+export function measure({ project, ledger, ids = null, now = Date.now(), git: useGit = true, days = GIT_DAYS, errors = null, stats = null }) {
+  const led = changeRows(ledger);
+  if (stats) Object.assign(stats, { total: led.total, unique: led.unique.length, duplicates: led.duplicates, malformed: led.malformed });
+  const hand = led.unique.filter((r) => !ids || ids.includes(r.id));
+  const all = [...hand, ...(useGit && !ids ? gitChanges(project, led.unique, now - days * DAY) : [])];
   const res = new Map();
   for (const scope of ['subtree', 'all']) {
     const group = all.filter((ch) => (ch.scope === 'global') === (scope === 'all'));
     measureGroup(project, group, now, scope, errors).forEach((r, i) => res.set(group[i], r));
   }
-  return all.map((ch) => res.get(ch));
+  // With `stats` (the CLI) a line that failed to measure becomes a diagnostic row instead of a hole or a crash.
+  return all.map((ch) => res.get(ch) ?? (stats ? {
+    id: ch.id, source: ch.source || 'ledger', scope: ch.scope || null, ts: ch.ts, kind: ch.kind, class: ch.class,
+    signal: ch.signal ? ch.signal.src : null, before: null, after: null, verdict: 'error', recorded: ch.verdict || null,
+    action: 'fix the ledger line', note: errors?.get(ch.id) || 'not measured',
+  } : null));
 }
 
 /** One numeric signal of a change: the hand baseline when the line has one, else the 7 days before. */
@@ -818,8 +845,7 @@ function main() {
   if (process.argv[2] === 'record') {
     const all = process.argv.includes('--all');
     if (!ids && !all) { console.error('record needs --id C-n[,C-m] or --all'); process.exitCode = 2; return; }
-    const rows = readLedger(ledger);
-    const want = rows.filter((r) => r && r.type === 'change' && r.signal && (ids ? ids.includes(r.id) : !r.baseline));
+    const want = changeRows(ledger).unique.filter((r) => r.signal && (ids ? ids.includes(r.id) : !r.baseline));
     const res = measure({ project, ledger, ids: want.map((r) => r.id) });
     for (const r of want) {
       const m = res.find((x) => x.id === r.id);
@@ -837,7 +863,8 @@ function main() {
     return;
   }
   const days = Number(arg('days', GIT_DAYS));
-  const res = measure({ project, ledger, ids, now, git: !process.argv.includes('--no-git'), days });
+  const errors = new Map(), stats = {};
+  const res = measure({ project, ledger, ids, now, git: !process.argv.includes('--no-git'), days, errors, stats });
   if (process.argv.includes('--json')) { console.log(JSON.stringify(res, null, 2)); return; }
   const table = (head, rows) => {
     const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
@@ -855,7 +882,14 @@ function main() {
   const aft = (r) => fmt(r.after, r.signal) + (r.verdict === 'decaying' ? ` (last ⅓ ${fmt(r.after.last, r.signal)})` : '');
   table(['id', 'kind', 'class', 'before', 'after', 'verdict', 'recorded', 'action'],
     measured.map((r) => [r.id, r.kind || '', String(r.class || '').slice(0, 48), fmt(r.before, r.signal), aft(r), r.verdict, r.recorded || '', r.action]));
-  console.log(`\n${hand.length} ledger changes: ${tally(hand)}`);
+  const dupIds = [...new Set(stats.duplicates)];
+  const failed = hand.filter((r) => r.verdict === 'error');
+  const unsupported = failed.filter((r) => /unknown metric/.test(r.note || ''));
+  console.log(`\nledger lines of type change: ${stats.total} · unique ids: ${stats.unique} · duplicate copies skipped: ${stats.duplicates.length}`
+    + ` (${dupIds.length} ids: ${dupIds.join(' ') || '—'}; the first well-formed copy is used) · malformed lines: ${stats.malformed}`);
+  console.log(`measured: ${measured.length - failed.length} · no signal (unmeasurable): ${rest.length} · unsupported metric: ${unsupported.length} · other errors: ${failed.length - unsupported.length}`);
+  failed.forEach((r) => console.log(`ERROR ${r.id}: ${r.note}`));
+  console.log(`${hand.length} ledger changes: ${tally(hand)}`);
   if (rest.length) console.log(`unmeasurable (signal:null): ${rest.map((r) => r.id).join(' ')}`);
   console.log('before/after = hits/occasions (skill: sessions that loaded it / occasion sessions); before = frozen baseline when recorded.');
   if (!auto.length) return;

@@ -57,6 +57,10 @@ effect:   <n> changes — works <n> · decaying <ids> · dead <ids> · no-effect
 claimed:  <headings of CLAUDE.md / AGENTS.md>
 ```
 
+A collector (`memory-recall.mjs`, `analyze.mjs`, `effect.mjs`) that exits non-zero or prints an empty result stops the run:
+fix the cause, never continue with a blank section. `effect.mjs` prints its denominators — ledger lines, unique ids, duplicate
+copies skipped, measured, no signal, unsupported metric — quote those, not one total.
+
 Then go to `select.md`.
 
 ## Do not
