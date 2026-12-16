@@ -160,6 +160,11 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.13.0** (2026-12-16) — `deferred.mjs`: every «check later» in one list before recon reads a session — the ledger's
+  pending findings plus the places in `deferred.sources` of the config (md sections, dated cards, open infra cases,
+  runs.md lenses, effect-watch verdicts), each with due date, check and last decision, flags `overdue` / `no-date` /
+  `no-check`. A ledger item closes by an appended `deferred-result` line. Why: one project kept «check at the next audit»
+  in 9 places and the audit read 2; the rest came back only when the owner remembered them.
 - **1.12.0** (2026-11-26) — lens history. Every ledger line carries `lens`; `runs.mjs` writes one note per project
   and lens into the vault (found → changed → effect → came back) and marks a change rotted when its class returns,
   with the change's lifetime (`class:"fix-rotted"` lines name it). `effect.mjs` measures numbers, not only regex

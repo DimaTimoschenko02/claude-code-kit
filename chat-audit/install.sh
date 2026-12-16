@@ -156,7 +156,7 @@ fi
 cat >&2 <<SUMMARY
 
 chat-audit v$PKG_VERSION installed into: $CLAUDE_DIR
-  skill:  skills/chat-audit/SKILL.md  + modes/ (7) + lib/ (5 Node scripts)
+  skill:  skills/chat-audit/SKILL.md  + modes/ (7) + lib/ (Node scripts)
   hook:   chat-audit-nudge.sh  (UserPromptSubmit — routes "re-read the last chats"
                                 requests through the skill instead of answering them flat)
   config: chat-audit.config.json   <-- agent model, horizon, report location

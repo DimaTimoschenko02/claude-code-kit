@@ -16,6 +16,19 @@ line — liveness since its latest change. Carry the rows into the inventory: `d
 `decaying` are findings before any session is read; `untested` (a guard that never fired since) is never cited as
 working; `unmeasurable` rows are listed so the user can add a signal or accept them on faith.
 
+Then everything recorded as «check later» — before any session is read, without the owner having to remember it:
+
+```bash
+node .claude/skills/chat-audit/lib/deferred.mjs --project <dir> --out <run>/deferred.json
+```
+
+It reads the ledger's pending and deferred findings plus every source in `deferred.sources` of the project config
+(a debt block, «Not done» sections of past audit notes, method gaps, cards with a check date, open infra cases, lenses
+never run). One item each: source, recorded, due, how to check, last decision; flags `overdue`, `no-date`, `no-check`.
+Every `overdue` item gets a result in this run's gate — done, dropped, or a new due with a check — never silence:
+a ledger item through a `deferred-result` line (`land.md`), any other in its own source. Sources the project keeps
+«check later» in but the config does not list are a finding of item И.
+
 ```bash
 node .claude/skills/chat-audit/lib/discover.mjs config --project <dir>
 ```
@@ -54,10 +67,11 @@ agents:   <names>
 rules:    <names>
 memory:   <path> (<n> files) | none found
 effect:   <n> changes — works <n> · decaying <ids> · dead <ids> · no-effect <ids> · harmful <ids> · untested <ids> · unmeasurable <n>
+deferred: <n> items in <k> sources — overdue <n> · no date <n> · no check <n>
 claimed:  <headings of CLAUDE.md / AGENTS.md>
 ```
 
-A collector (`memory-recall.mjs`, `analyze.mjs`, `effect.mjs`) that exits non-zero or prints an empty result stops the run:
+A collector (`memory-recall.mjs`, `analyze.mjs`, `effect.mjs`, `deferred.mjs`) that exits non-zero or prints an empty result stops the run:
 fix the cause, never continue with a blank section. `effect.mjs` prints its denominators — ledger lines, unique ids, duplicate
 copies skipped, measured, no signal, unsupported metric — quote those, not one total.
 

@@ -81,6 +81,12 @@ convention just because this skill has a path.
   The history marks that change rotted with this lifetime (mandatory item 20 «Срок жизни правила»); a return nobody
   wrote this way is still caught by lens + class.
 
+- **A finding left for later** (`verdict:"pending"`, or `applied` saying pending/deferred) carries `due` (YYYY-MM-DD) and
+  `check` (the command or the count that will say it is done); without them `deferred.mjs` flags it `no-date` / `no-check`.
+- **Closing or re-dating a deferred item** of an earlier run is a new line, never an edit of the old one:
+  `{"type":"deferred-result","ts":"<iso>","audit":"<audit of the item>","claim":"<its claim, verbatim>","result":"done|dropped|open","due":"<YYYY-MM-DD if open>","check":"<how>","note":"<why>"}`.
+  The latest result per audit + claim wins; `done` and `dropped` take the item off the next `deferred.mjs` list.
+
 This is what keeps the next run from repeating this one. Rejected findings matter most — without them recorded,
 the next audit cheerfully proposes the same thing again and the user loses trust in the tool.
 

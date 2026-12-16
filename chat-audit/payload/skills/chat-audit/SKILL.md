@@ -62,6 +62,7 @@ node .claude/skills/chat-audit/lib/memory-recall.mjs --project <dir> [--days N] 
 node .claude/skills/chat-audit/lib/tokens.mjs    [--project <dir>|--all] [--since YYYY-MM-DD] [--top N]  # what the tokens are spent ON
 node .claude/skills/chat-audit/lib/effect.mjs    [--project <dir>] [--id C-n,..] [--now <iso>] [--json]  # did each recorded .claude change work
 node .claude/skills/chat-audit/lib/effect.mjs    record (--id C-n | --all) [--project <dir>]   # freeze a change line's 7-day baseline
+node .claude/skills/chat-audit/lib/deferred.mjs  --project <dir> [--out F] [--json]   # every «check later» from the ledger and the config's sources, overdue first
 node .claude/skills/chat-audit/lib/runs.mjs      refresh [--project <id> --ledger <file>] [--no-measure]  # runs table + lens history notes in the vault
 ```
 
@@ -79,6 +80,8 @@ headless, where no transcript can name it). A `type:"change"` ledger line adds a
 behaviour signal, counted 7 days before vs since (works · decaying · no-effect · harmful · unclear-window ·
 unmeasurable); a `metric:` signal measures a number instead — median context, compactions a day, cache-read share.
 `recon.md` runs it first.
+`deferred.mjs` answers *what was left for later and is now due*: the ledger's pending findings and the places listed in
+`deferred.sources` of the config, one list with due date, check and last decision. `recon.md` runs it after `effect.mjs`.
 `runs.mjs` keeps, per project and lens, a generated history note in the vault: found → changed → effect → came back,
 and which changes rotted. `analyze.md` reads it before a lens runs, so a repeat is reported as one.
 `tokens.mjs` answers *what the spend consists of*: every call re-reads the whole context, so it attributes
