@@ -36,10 +36,38 @@ import {
   appendDecisions,
   decisionLines,
   journalEntries,
+  journalWriterPrompt,
+  journalWriterSystem,
   splitDecisions,
 } from '../hooks/logic'
 import type { GitRow } from '../hooks/logic'
 import { basename, dirname, isAbsolute, joinPath, normalize, toSlash } from '../hooks/paths'
+
+test('the Claude point writer system prompt is byte-identical', async () => {
+  const bytes = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(WRITER_SYSTEM))
+  const hash = Array.from(new Uint8Array(bytes), b => b.toString(16).padStart(2, '0')).join('')
+  expect(hash).toBe('a1dd1cff3c9c92a7a956e048a0c4593dc28dc8d22a26aade5e47c1783715c843')
+})
+
+test('the Codex journal prompt caches existing entries and asks for only the shared journal format', () => {
+  const blocks = journalWriterPrompt({ journal: ['10.10 владелец: X'], delta: 'Новая реплика', count: 1, root: '/proj', now: 0 })
+  expect(blocks.map(b => b.cache)).toEqual([true, undefined])
+  expect(blocks[0]?.text).toContain('10.10 владелец: X')
+  expect(blocks[1]?.text).toContain('Новая реплика')
+  expect(blocks[1]?.text).toContain(JOURNAL_MARK)
+  expect(journalWriterSystem).toContain('только строки с меткой [владелец]')
+  expect(journalWriterSystem).toContain('до 100 символов')
+  expect(journalWriterSystem).not.toContain('# Точка останова')
+  const lines = decisionLines(splitDecisions(`${JOURNAL_MARK}\nсессия: проверен X`).raw, 0).lines
+  expect(appendDecisions(null, { sid: 'test', cwd: '/proj', now: 0, keeper: 'хук Codex codex-journal' }, lines)
+    .text).toContain('Ведёт хук Codex codex-journal:')
+})
+
+test('the delta uses a caller-provided owner classifier', () => {
+  const message: SessionMessage = { role: 'user', text: 'Injected text', toolUses: [], toolResults: [] }
+  expect(renderDelta([message]).text).toBe('[владелец] Injected text')
+  expect(renderDelta([message], () => 'summary').text).toBe('')
+})
 
 const ROOT = '/proj'
 const HOME = '/home/fake'
