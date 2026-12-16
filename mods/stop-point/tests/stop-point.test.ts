@@ -58,9 +58,24 @@ test('the Codex journal prompt caches existing entries and asks for only the sha
   expect(journalWriterSystem).toContain('только строки с меткой [владелец]')
   expect(journalWriterSystem).toContain('до 100 символов')
   expect(journalWriterSystem).not.toContain('# Точка останова')
+  expect(journalWriterSystem).toContain('исправление ассистента')
   const lines = decisionLines(splitDecisions(`${JOURNAL_MARK}\nсессия: проверен X`).raw, 0).lines
   expect(appendDecisions(null, { sid: 'test', cwd: '/proj', now: 0, keeper: 'хук Codex codex-journal' }, lines)
     .text).toContain('Ведёт хук Codex codex-journal:')
+})
+
+test('the journal footer names its own keeper, with the original Claude footer by default', () => {
+  const original = journalText('/journal', [])
+  expect(original.split('\n').at(-1)).toBe('Файл: /journal (ведёт мод сам, не править)')
+  expect(journalText('/journal', [], 'хук Codex codex-journal'))
+    .toBe(original.replace('ведёт мод сам', 'ведёт хук Codex codex-journal'))
+})
+
+test('unmarked writer replies are journal lines only in journal-only mode', () => {
+  const reply = '\x60\x60\x60text\nсессия: проверен X\n\x60\x60\x60'
+  expect(splitDecisions(reply)).toEqual({ rest: reply, raw: [] })
+  const now = new Date(2026, 0, 1, 12).getTime()
+  expect(decisionLines(splitDecisions(reply, { journalOnly: true }).raw, now).lines).toEqual(['01.01 сессия: проверен X'])
 })
 
 test('the delta uses a caller-provided owner classifier', () => {
