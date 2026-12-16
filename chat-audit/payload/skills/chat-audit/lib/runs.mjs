@@ -14,7 +14,7 @@ const STATE_DIR = '.claude/state/chat-audit';
 const NOTES_DIR = '01 projects/chat-audit';
 const LEDGER = '.claude/state/chat-audit/ledger.jsonl';
 const USAGE = 'Usage: runs.mjs record --project <id> --audit <name> [--items <comma-separated ids>] '
-  + '[--all-mandatory] [--lenses <comma-separated names>] [--report <path>] [--ledger <file>] [--no-measure] '
+  + '[--all-mandatory] [--lenses <comma-separated names>] [--report <path>] [--sessions-file <f> | --since <date> [--until <date>] | --days <n>] [--ledger <file>] [--no-measure] '
   + '| refresh [--project <id>] [--ledger <file>] [--no-measure]';
 
 function readOptional(path) {
@@ -84,7 +84,17 @@ function createRun(options, catalogue, machine, now) {
     if (!NAME.test(lens)) throw new Error(`Invalid audit lens: ${lens}`);
   }
   if (!NAME.test(project ?? '') || !audit?.trim() || !(items.length || lenses.length)) throw new Error(USAGE);
-  return { ts: now.toISOString(), project, machine, audit, items, lenses, report };
+  // The session set this run read (written by `extract|analyze|memory-recall --write-sessions`, or any list): its size
+  // and window go into the run, so the audit's denominators are one recorded number, not four.
+  let sessions = null;
+  if (options['sessions-file']) {
+    const ids = readFileSync(options['sessions-file'], 'utf8').split('\n').map(l => l.replace(/#.*/, '').trim()).filter(Boolean);
+    if (!ids.length) throw new Error(`--sessions-file ${options['sessions-file']} is empty`);
+    sessions = { count: new Set(ids).size, source: 'file', sha: createHash('sha256').update(ids.join('\n')).digest('hex').slice(0, 12) };
+  } else if (options.since || options.until || options.days) {
+    sessions = { source: 'window', since: options.since ?? null, until: options.until ?? null, days: options.days ? Number(options.days) : null };
+  }
+  return { ts: now.toISOString(), project, machine, audit, items, lenses, report, ...(sessions ? { sessions } : {}) };
 }
 
 function indexRuns(runs, lenses) {
@@ -219,6 +229,7 @@ function history(paths, options, registry, now) {
     });
     const lost = result.unlensed ? `; ${result.unlensed} ledger line(s) without lens, in «без линзы»` : '';
     const kept = result.kept?.length ? `; ${result.kept.length} kept (this ledger is shorter than the note's)` : '';
+    if (result.formOnly) console.error(`runs.mjs: ${result.formOnly} of ${result.findings} findings of ${project} carry only a form word as \`class\` (missing, exists-but-did-not-fire, …) — the history cannot match them; new findings name the defect in \`class\` (modes/land.md)`);
     console.log(`history ${project}: ${result.written.length} note(s)${result.removed.length ? `, ${result.removed.length} removed` : ''}${kept}${lost}`);
   }
 }
@@ -263,7 +274,7 @@ function main([command, ...args]) {
     } finally { rmSync(lock, { force: true }); }
   }
   if (command !== 'record') throw new Error(USAGE);
-  const options = Object.fromEntries(['audit', 'items', 'lenses', 'report'].map(name => [name, { type: 'string' }]));
+  const options = Object.fromEntries(['audit', 'items', 'lenses', 'report', 'sessions-file', 'since', 'until', 'days'].map(name => [name, { type: 'string' }]));
   Object.assign(options, historyOptions, { 'all-mandatory': { type: 'boolean' } });
   const values = parseArgs({ args, options }).values;
   const registry = record(paths, values, now);

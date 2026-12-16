@@ -10,7 +10,8 @@
 //
 // Usage:
 //   node extract.mjs --sessions <f1.jsonl,f2.jsonl>   [--out slice.json]
-//   node extract.mjs --project <dir> [--days N] [--limit N]
+//   node extract.mjs --project <dir> [--days N | --since D --until D | --sessions-file F] [--limit N] [--write-sessions F]
+//         the session selection is shared with analyze.mjs, memory-recall.mjs and runs.mjs record (discover.selectSessions)
 //   ... [--max-turn-chars 1200] [--top 40] [--summary]
 //   ... [--pairs 1200]   attach the agent's reply that preceded each user turn
 //   node extract.mjs --facts --sessions <f.jsonl> [--after-uuid U] [--result-cap 4096] [--max-kb 160] [--out f]
@@ -27,7 +28,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { scrub, scrubHead, scrubTail } from './scrub.mjs';
-import { codexTitles, listSessions } from './discover.mjs';
+import { codexTitles, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
 import { extractFacts } from './facts.mjs';
 
@@ -354,14 +355,15 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   const list = arg('sessions');
   if (list) {
     files = list.split(',').map((f) => f.trim()).filter(Boolean);
+    console.error(`sessions: ${files.length} · from --sessions`);
   } else {
+    // The same set and window as analyze.mjs / memory-recall.mjs / runs.mjs record (discover.selectSessions).
     const project = path.resolve(arg('project', process.cwd()));
-    files = listSessions(project, {
-      scope: arg('scope', 'subtree'),
-      days: arg('days') ? Number(arg('days')) : null,
-      limit: arg('limit') ? Number(arg('limit')) : null,
-      codex: !process.argv.includes('--no-codex'),
-    }).map((m) => m.file);
+    const metas = selectSessions(project, { ...selectionFromArgs(arg, (f) => process.argv.includes(f)),
+      codex: !process.argv.includes('--no-codex') });
+    files = metas.map((m) => m.file);
+    console.error(metas.selection.label);
+    if (arg('write-sessions')) writeSessionsFile(arg('write-sessions'), metas);
   }
   if (!files.length) { console.error('no sessions matched'); process.exit(1); }
 

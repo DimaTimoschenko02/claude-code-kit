@@ -9,7 +9,8 @@
 // hook-friction.py) and generalized: no project, path or repo is hardcoded.
 //
 // Usage:
-//   node analyze.mjs [--project <dir>] [--scope exact|subtree|all] [--days N]
+//   node analyze.mjs [--project <dir>] [--scope exact|subtree|all] [--days N | --since D --until D | --sessions-file F]
+//                    [--write-sessions F]   (same selection as extract.mjs, memory-recall.mjs, runs.mjs record)
 //                    [--section tools,bash,inline,fails,retries,reads,skills,agents,friction]
 //                    [--top 25] [--json]
 import fs from 'node:fs';
@@ -18,7 +19,18 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { scrubHead } from './scrub.mjs';
-import { projectFolders } from './discover.mjs';
+import { selectSessions, selectionFromArgs, writeSessionsFile, linesOf } from './discover.mjs';
+
+/** Subagent transcripts of a session: <folder>/<session id>/subagents/**.jsonl */
+function subagentFiles(sessionFile) {
+  const out = [];
+  const walk = (d) => {
+    let es; try { es = fs.readdirSync(d, { withFileTypes: true }); } catch { return; }
+    for (const e of es) { const p = path.join(d, e.name); if (e.isDirectory()) walk(p); else if (e.name.endsWith('.jsonl')) out.push(p); }
+  };
+  walk(path.join(path.dirname(sessionFile), path.basename(sessionFile, '.jsonl'), 'subagents'));
+  return out;
+}
 
 // ---------------------------------------------------------------- normalize
 
@@ -116,7 +128,14 @@ const top = (m, n) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
 
 export function analyze(projectDir, opts = {}) {
   const { scope = 'subtree', days = null } = opts;
-  const cutoff = days ? Date.now() - days * 86400000 : null;
+  // The session set is the shared one (discover.selectSessions): the same files and window as extract and memory-recall.
+  const metas = (opts.sessions || selectSessions(projectDir, {
+    scope, days, since: opts.since ?? null, until: opts.until ?? null, sessionsFile: opts.sessionsFile ?? null,
+    by: opts.by ?? null, includeAuto: opts.includeAuto ?? false, codex: false,
+  })).filter((m) => m.source !== 'codex');
+  const selection = opts.sessions?.selection || metas.selection;
+  const cutoff = opts.since ? Date.parse(opts.since) : days ? Date.now() - days * 86400000 : null;
+  const upper = opts.until ? Date.parse(opts.until) : null;
 
   const D = {
     tools: new Map(), bins: new Map(), cmdNorm: new Map(), cmdExample: new Map(),
@@ -129,17 +148,21 @@ export function analyze(projectDir, opts = {}) {
   };
   const lastSeen = new Map();     // `${sid} ${norm}` -> seq
   const seenResult = new Set();   // dedupe (session, tool_use_id): results appear twice
-  let seq = 0, files = 0, lines = 0;
+  let seq = 0, files = 0, lines = 0, subFiles = 0;
 
-  for (const { folder } of projectFolders(projectDir, scope)) {
-    let entries;
-    try { entries = fs.readdirSync(folder).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
-    for (const fname of entries) {
-      const fpath = path.join(folder, fname);
-      let raw;
-      try { raw = fs.readFileSync(fpath, 'utf8'); } catch { continue; }
-      files++;
-      for (const line of raw.split('\n')) {
+  // Main transcripts, then each session's subagent transcripts: a subagent loads skills and spawns agents too, and
+  // counting only the main thread called a skill used only by agents unused (2026-12-16). Subagent records feed
+  // the skills and agents tables only — their tool calls are not the session's own habits.
+  const scanFiles = [];
+  for (const m of metas) {
+    scanFiles.push({ fpath: m.file, sub: false });
+    for (const f of subagentFiles(m.file)) scanFiles.push({ fpath: f, sub: true });
+  }
+  {
+    for (const { fpath, sub } of scanFiles) {
+      files++; if (sub) subFiles++;
+      try { fs.accessSync(fpath); } catch { continue; }
+      for (const line of linesOf(fpath)) {
         if (!line || line.length < 20) continue;
         lines++;
         let rec;
@@ -147,6 +170,17 @@ export function analyze(projectDir, opts = {}) {
 
         const ts = rec.timestamp;
         if (cutoff && ts && Date.parse(ts) < cutoff) continue;
+        if (upper && ts && Date.parse(ts) >= upper) continue;
+        if (sub) {
+          if (rec.type === 'assistant' && Array.isArray(rec.message?.content)) {
+            for (const b of rec.message.content) {
+              if (b?.type !== 'tool_use') continue;
+              if (b.name === 'Agent' || b.name === 'Task') bump(D.agents, b.input?.subagent_type || 'default');
+              else if (b.name === 'Skill') bump(D.skills, b.input?.skill || '?');
+            }
+          }
+          continue;
+        }
         const sid = rec.sessionId || rec.session_id || '?';
         D.sessions.add(sid);
         if (ts) D.days.add(ts.slice(0, 10));
@@ -246,7 +280,8 @@ export function analyze(projectDir, opts = {}) {
 
   const n = opts.top || 25;
   return {
-    scanned: { files, lines, sessions: D.sessions.size, days: D.days.size, outputTokens: D.outTokens },
+    selection: selection?.label ?? null,
+    scanned: { files, subagentFiles: subFiles, lines, sessions: D.sessions.size, days: D.days.size, outputTokens: D.outTokens },
     models: top(D.models, 10).map(([key, count]) => ({ key, count })),
     tools: top(D.tools, n).map(([key, count]) => ({ key, count })),
     bash: top(D.bins, n).map(([key, count]) => ({ key, count })),
@@ -284,7 +319,7 @@ function arg(name, fallback = null) {
 function printReport(r, sections) {
   const has = (s) => sections.includes('all') || sections.includes(s);
   const s = r.scanned;
-  console.log(`scanned: ${s.files} files · ${s.sessions} sessions · ${s.days} days · ${(s.outputTokens / 1000).toFixed(0)}k output tokens\n`);
+  console.log(`${r.selection || 'sessions: ?'}\nscanned: ${s.files} files (${s.subagentFiles} subagent) · ${s.sessions} sessions · ${s.days} days · ${(s.outputTokens / 1000).toFixed(0)}k output tokens\n`);
   const table = (title, rows, fmt) => {
     if (!rows.length) return;
     console.log(`─── ${title}`);
@@ -302,8 +337,8 @@ function printReport(r, sections) {
   if (has('fails')) table('failures', r.failures, (x) => `${String(x.count).padStart(5)}  ${x.error}`);
   if (has('reads')) table('files re-read across sessions (memory candidates)', r.rereadFiles,
     (x) => `${String(x.reads).padStart(5)}  [${x.sessions} sess] ${x.file}`);
-  if (has('skills')) table('skills invoked (main-session transcripts only, subagent transcripts not counted)', r.skills, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
-  if (has('agents')) table('agents spawned (main-session transcripts only)', r.agents, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
+  if (has('skills')) table('skills invoked (main + subagent transcripts)', r.skills, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
+  if (has('agents')) table('agents spawned (main + subagent transcripts)', r.agents, (x) => `${String(x.count).padStart(5)}  ${x.key}`);
   if (has('friction')) {
     table('hook blocks', r.friction.blocks, (x) => `${String(x.count).padStart(5)}  ${x.hook} — ${x.reason || ''}`);
     if (r.friction.classifierDenials || r.friction.classifierOutages) {
@@ -317,11 +352,11 @@ function printReport(r, sections) {
 // never matched and every CLI silently did nothing (exit 0, no output).
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const project = path.resolve(arg('project', process.cwd()));
-  const r = analyze(project, {
-    scope: arg('scope', 'subtree'),
-    days: arg('days') ? Number(arg('days')) : null,
-    top: Number(arg('top', 25)),
-  });
+  const sel = selectionFromArgs(arg, (f) => process.argv.includes(f));
+  const sessions = selectSessions(project, { ...sel, codex: false });
+  if (arg('write-sessions')) writeSessionsFile(arg('write-sessions'), sessions);
+  console.error(sessions.selection.label);
+  const r = analyze(project, { ...sel, sessions, top: Number(arg('top', 25)) });
   if (!r.scanned.sessions) { console.error('analyze: 0 sessions scanned — wrong project, window or path; refusing to report an empty result'); process.exitCode = 3; }
   if (process.argv.includes('--json')) console.log(JSON.stringify(r, null, 2));
   else printReport(r, (arg('section', 'all')).split(','));

@@ -21,11 +21,11 @@
 // Codex rollouts in the project count too: they read through the shell.
 //
 // Usage:
-//   node memory-recall.mjs --project <dir> [--days 14] [--knowledge <dir,dir>] [--by user|agent] [--json]
+//   node memory-recall.mjs --project <dir> [--days 14 | --since D --until D | --sessions-file F] [--knowledge <dir,dir>] [--by user|agent] [--json]
 import fs, { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { listSessions, findMemory } from './discover.mjs';
+import { selectSessions, selectionFromArgs, writeSessionsFile, findMemory, eachLine } from './discover.mjs';
 
 const CONTAINERS = new Set(['modules', 'packages', 'features', 'services', 'domains']);
 const CODE_EXT = /\.(ts|tsx|js|mjs|jsx|vue|py|php|go|rs|sql|java|kt|cs|rb)$/;
@@ -85,26 +85,23 @@ function aboutModules(k, modules, topics) {
   return hit;
 }
 
-function* records(file) {
-  let raw;
-  try { raw = fs.readFileSync(file, 'utf8'); } catch { return; }
-  for (const line of raw.split('\n')) {
-    if (!line) continue;
-    try { yield JSON.parse(line); } catch {}
-  }
-}
-
-/** Tool calls of a Claude transcript: { name, input }. Codex rollouts: function calls as shell text. */
-function* toolCalls(file) {
-  for (const o of records(file)) {
-    if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
-      for (const b of o.message.content) if (b?.type === 'tool_use') yield { name: b.name, input: b.input || {} };
-    } else if (o.type === 'response_item' && o.payload?.type === 'function_call') {
-      yield { name: 'Bash', input: { command: String(o.payload.arguments || '') } };
-    } else if (o.type === 'response_item' && o.payload?.type === 'custom_tool_call') {
-      yield { name: 'Patch', input: { patch: String(o.payload.input || '') } };
-    }
-  }
+/** Calls fn({ name, input }) for each tool call of a Claude transcript; Codex rollouts: function calls as shell text.
+ *  Streams the file (discover.eachLine): memory grows with the longest line, not the transcript. */
+function forEachToolCall(file, fn) {
+  try {
+    eachLine(file, (line) => {
+      if (!line) return;
+      let o;
+      try { o = JSON.parse(line); } catch { return; }
+      if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
+        for (const b of o.message.content) if (b?.type === 'tool_use') fn({ name: b.name, input: b.input || {} });
+      } else if (o.type === 'response_item' && o.payload?.type === 'function_call') {
+        fn({ name: 'Bash', input: { command: String(o.payload.arguments || '') } });
+      } else if (o.type === 'response_item' && o.payload?.type === 'custom_tool_call') {
+        fn({ name: 'Patch', input: { patch: String(o.payload.input || '') } });
+      }
+    });
+  } catch { /* unreadable file: nothing to count */ }
 }
 
 function subagentFiles(sessionFile) {
@@ -123,7 +120,7 @@ function scanSession(meta, knowledgeNames) {
   const bump = (map, m, f) => { if (!map.has(m)) map.set(m, new Set()); map.get(m).add(f); };
   const files = [{ f: meta.file, who: 'main' }, ...(meta.source === 'claude' ? subagentFiles(meta.file) : []).map((f) => ({ f, who: 'agents' }))];
   for (const { f, who } of files) {
-    for (const { name, input } of toolCalls(f)) {
+    forEachToolCall(f, ({ name, input }) => {
       const fp = input.file_path || input.notebook_path || '';
       if (['Edit', 'Write', 'MultiEdit', 'NotebookEdit'].includes(name)) {
         const m = moduleOf(fp); if (m) bump(edited, m, fp);
@@ -144,14 +141,14 @@ function scanSession(meta, knowledgeNames) {
           }
         }
       }
-    }
+    });
   }
   const touched = new Set(edited.keys());
   for (const [m, s] of readCode) if (s.size >= 2) touched.add(m);
   return { edited, touched, readK, wroteK };
 }
 
-export function memoryRecall({ project, days = 14, knowledge = null, by = null }) {
+export function memoryRecall({ project, days = 14, knowledge = null, by = null, selection = null, sessions: given = null }) {
   const cfgPath = path.join(project, '.claude', 'chat-audit.config.json');
   let cfg = {};
   try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')).memory_recall || {}; } catch {}
@@ -162,7 +159,8 @@ export function memoryRecall({ project, days = 14, knowledge = null, by = null }
   names.byBase = new Map();
   for (const k of K.keys()) { const b = path.basename(k); if (!names.byBase.has(b)) names.byBase.set(b, []); names.byBase.get(b).push(k); }
 
-  const sessions = listSessions(project, { days, codex: true, by });
+  // The shared session set (discover.selectSessions) — the same one extract.mjs and analyze.mjs read.
+  const sessions = given || selectSessions(project, { ...(selection || { days }), by: by ?? selection?.by ?? null, codex: true });
   const rows = [], allModules = new Set();
   for (const meta of sessions) {
     const s = scanSession(meta, names);
@@ -197,14 +195,19 @@ export function memoryRecall({ project, days = 14, knowledge = null, by = null }
   const unread = [...K.values()].filter((k) => [...about.values()].some((l) => l.includes(k.key)) && !touchedReads.has(k.key))
     .map((k) => k.key);
   return { roots: roots.map((r) => { try { return fs.realpathSync(r); } catch { return r; } }), knowledgeFiles: K.size,
-    sessionsScanned: sessions.length, sessionsTouchingModules: out.length, modules, sessions: out, moduleKnowledgeUnread: unread };
+    selection: sessions.selection?.label ?? null, sessionsScanned: sessions.length, sessionsTouchingModules: out.length, modules, sessions: out, moduleKnowledgeUnread: unread };
 }
 
 function main() {
   const a = process.argv.slice(2);
   const opt = (n, d = null) => { const i = a.indexOf(`--${n}`); return i >= 0 ? a[i + 1] : d; };
   const project = path.resolve(opt('project', process.cwd()));
-  const r = memoryRecall({ project, days: Number(opt('days', 14)), knowledge: opt('knowledge')?.split(','), by: opt('by') });
+  const sel = selectionFromArgs(opt, (f) => a.includes(f));
+  if (!sel.days && !sel.since && !sel.until && !sel.sessionsFile) sel.days = 14;
+  const sessions = selectSessions(project, { ...sel, codex: true });
+  if (opt('write-sessions')) writeSessionsFile(opt('write-sessions'), sessions);
+  console.error(sessions.selection.label);
+  const r = memoryRecall({ project, knowledge: opt('knowledge')?.split(','), sessions });
   // A required collector with nothing to report is a broken run (wrong project, window or path), not an empty finding.
   if (!r.sessions.length) { console.error('memory-recall: 0 sessions found for this project/window — refusing to report an empty result'); process.exitCode = 3; }
   if (a.includes('--json')) { console.log(JSON.stringify(r, null, 2)); return; }

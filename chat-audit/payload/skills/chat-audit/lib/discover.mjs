@@ -151,6 +151,43 @@ export function projectFolders(projectDir, scope = 'subtree') {
 
 // ------------------------------------------------------------------ sessions
 
+/**
+ * Lazy line-by-line read: memory is one 1 MB chunk plus the current line, not the file. Why (2026-12-16): listing 562
+ * sessions read all 2.1 GB of Codex rollouts whole and split them — 1.7 GB peak RSS for a 20-day memory-recall.
+ * A line longer than `maxLine` (a base64 image, a pasted dump) is yielded cut to its first `maxLine` bytes — JSON.parse
+ * fails on it and callers skip it, but its head still carries the timestamp and type. One such line held 400 MB.
+ */
+export function* linesOf(file, { maxLine = 4 << 20 } = {}) {
+  const fd = fs.openSync(file, 'r');
+  try {
+    const buf = Buffer.allocUnsafe(1 << 20);
+    let pieces = [], size = 0, over = false, n;
+    const take = (from, to) => {
+      if (over) return;
+      const len = Math.min(to - from, maxLine - size);
+      if (len > 0) { pieces.push(Buffer.from(buf.subarray(from, from + len))); size += len; }
+      if (to - from > len) over = true;
+    };
+    const flush = () => { const line = Buffer.concat(pieces).toString('utf8'); pieces = []; size = 0; over = false; return line; };
+    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
+      let start = 0;
+      for (;;) {
+        const nl = start < n ? buf.indexOf(10, start) : -1;
+        if (nl < 0 || nl >= n) { take(start, n); break; }
+        take(start, nl);
+        yield flush();
+        start = nl + 1;
+      }
+    }
+    if (size) yield flush();
+  } finally { fs.closeSync(fd); }
+}
+
+/** Callback form of linesOf: `fn(line)` returning `false` stops early (a Codex rollout of another project needs one line). */
+export function eachLine(file, fn, opts) {
+  for (const line of linesOf(file, opts)) if (fn(line) === false) return;
+}
+
 const META_MARKERS = ['"ai-title"', '"type":"user"', '"gitBranch"', '"agent-name"', '"agent-setting"'];
 
 function isHumanTurn(o) {
@@ -179,15 +216,14 @@ export function sessionMeta(file) {
   let title = null, agentName = null, branch = null, cwd = null, version = null;
   let first = null, last = null, userTurns = 0, sidechains = 0, firstPrompt = null;
   const launchFacts = claudeFactsCollector();
-  const raw = fs.readFileSync(file, 'utf8');
-  for (const line of raw.split('\n')) {
-    if (!line || line.length < 20) continue;
+  eachLine(file, (line) => {
+    if (!line || line.length < 20) return;
     if (!META_MARKERS.some((m) => line.includes(m))) {
       // still need timestamps for span; they appear on nearly every record
-      if (!line.includes('"timestamp"')) continue;
+      if (!line.includes('"timestamp"')) return;
     }
     let o;
-    try { o = JSON.parse(line); } catch { continue; }
+    try { o = JSON.parse(line); } catch { return; }
     if (o.timestamp) { if (!first) first = o.timestamp; last = o.timestamp; }
     launchFacts.take(o);
     if (o.type === 'ai-title' && o.aiTitle) title = scrub(o.aiTitle);
@@ -201,7 +237,7 @@ export function sessionMeta(file) {
       if (o.isSidechain) sidechains++;
       else { userTurns++; if (firstPrompt === null) firstPrompt = humanText(o); }
     }
-  }
+  });
   const launch = claudeLaunch(launchFacts.facts);
   return {
     source: 'claude',
@@ -217,11 +253,78 @@ export function sessionMeta(file) {
   };
 }
 
+const toMs = (v) => {
+  const t = typeof v === 'number' ? v : Date.parse(v);
+  if (!Number.isFinite(t)) throw new Error(`not a date: ${v}`);
+  return t;
+};
+
+/**
+ * THE session set of an audit run — extract, analyze, memory-recall and runs record all take it from here, so the
+ * four numbers of one run (142 / 174 / 193 / 83 on 2026-12-16) become one. Selection:
+ *   sessionsFile  a text file, one transcript path or session id (any unique prefix) per line; `#` comments allowed
+ *   since/until   ISO date or time, on the session's start (until exclusive); days = since now-N days
+ * plus the listSessions filters (scope, by, grep, exclude, includeAuto, codex, limit).
+ * Returns the metas with `.selection = { source, since, until, count, claude, codex, bytes, label }` — the denominator.
+ */
+export function selectSessions(projectDir, opts = {}) {
+  const { sessionsFile = null } = opts;
+  let metas, source;
+  if (sessionsFile) {
+    const wanted = fs.readFileSync(sessionsFile, 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean);
+    if (!wanted.length) throw new Error(`sessions file ${sessionsFile} is empty`);
+    // resolved against Codex too: a tool that cannot read Codex drops those entries below, it does not call them missing
+    const all = listSessions(projectDir, { ...opts, codex: true, days: null, since: null, until: null, limit: null, includeAuto: true });
+    const byFile = new Map(all.map((m) => [path.resolve(m.file), m]));
+    const picked = new Map();
+    const missing = [];
+    for (const w of wanted) {
+      const hit = byFile.get(path.resolve(w)) || all.find((m) => m.session.startsWith(path.basename(w, '.jsonl')));
+      if (hit) picked.set(hit.file, hit); else missing.push(w);
+    }
+    if (missing.length) console.error(`sessions file: ${missing.length} entr${missing.length > 1 ? 'ies' : 'y'} matched no session: ${missing.slice(0, 5).join(', ')}`);
+    metas = [...picked.values()];
+    if (!opts.codex) metas = metas.filter((m) => m.source !== 'codex');
+    source = `file ${path.basename(sessionsFile)}`;
+  } else {
+    metas = listSessions(projectDir, opts);
+    source = opts.since || opts.until ? 'window' : opts.days ? `last ${opts.days} days` : 'all';
+  }
+  const claude = metas.filter((m) => m.source !== 'codex').length;
+  const bytes = metas.reduce((a, m) => a + m.bytes, 0);
+  const sel = { source, since: opts.since ?? null, until: opts.until ?? null, days: opts.days ?? null,
+    count: metas.length, claude, codex: metas.length - claude, bytes };
+  sel.label = `sessions: ${sel.count} (${claude} claude, ${sel.codex} codex, ${(bytes / 1048576).toFixed(0)} MB) · ${source}`
+    + `${opts.since ? ` · since ${opts.since}` : ''}${opts.until ? ` · until ${opts.until}` : ''}`;
+  metas.selection = sel;
+  return metas;
+}
+
+/** The selection flags every collector shares, read from argv: --sessions-file, --since, --until, --days, --scope, --by, --limit. */
+export function selectionFromArgs(arg, has = () => false) {
+  return {
+    scope: arg('scope', 'subtree'),
+    days: arg('days') ? Number(arg('days')) : null,
+    since: arg('since'), until: arg('until'),
+    sessionsFile: arg('sessions-file'),
+    limit: arg('limit') ? Number(arg('limit')) : null,
+    by: arg('by'),
+    includeAuto: has('--include-auto'),
+  };
+}
+
+/** Writes the selected set so the next collector (or `runs.mjs record --sessions-file`) reads exactly this set. */
+export function writeSessionsFile(file, metas) {
+  fs.writeFileSync(file, `# ${metas.selection?.label || 'sessions'}\n${metas.map((m) => m.file).join('\n')}\n`);
+}
+
 export function listSessions(projectDir, opts = {}) {
   const { scope = 'subtree', days = null, limit = null, grep = null, exclude = [], includeAuto = false,
-    codex = false, by = null } = opts;
+    codex = false, by = null, until = null } = opts;
   const excluded = exclude.filter(Boolean);   // full ids or prefixes (a short id must exclude too)
-  const cutoff = days ? Date.now() - days * 86400000 : null;
+  // `since` (ISO date or ms) is an explicit lower bound and wins over `days`; `until` an exclusive upper bound.
+  const cutoff = opts.since ? toMs(opts.since) : days ? Date.now() - days * 86400000 : null;
+  const upper = until ? toMs(until) : null;
   const rows = [];
   for (const { folder } of projectFolders(projectDir, scope)) {
     let files;
@@ -243,6 +346,7 @@ export function listSessions(projectDir, opts = {}) {
   // mtime above is only a cheap pre-filter: a session resumed today but STARTED months ago is not
   // "the last N days" (two such sessions slipped into a 14-day audit, 2026-09-06).
   if (cutoff) metas = metas.filter((m) => !m.started || Date.parse(m.started) >= cutoff);
+  if (upper) metas = metas.filter((m) => Date.parse(m.started || m.mtime) < upper);
   const autoExcluded = metas.filter((m) => m.auto).length;
   if (!includeAuto) metas = metas.filter((m) => !m.auto);
   if (by) metas = metas.filter((m) => m.launchedBy === by);
@@ -288,17 +392,21 @@ export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } =
     for (const file of codexRollouts(root)) {
       const st = fs.statSync(file);
       if (cutoff && st.mtime.getTime() < cutoff) continue;
-      const lines = fs.readFileSync(file, 'utf8').split('\n');
-      let meta;
-      try { meta = JSON.parse(lines[0]).payload; } catch { continue; }
-      const cwd = meta?.cwd || '';
-      if (scope !== 'all' && !(scope === 'exact' ? path.resolve(cwd) === projectDir : isInside(projectDir, cwd))) continue;
-      let last = null, userTurns = 0;
-      for (const line of lines) {
+      // The first line names the cwd: a rollout of another project is dropped after one line, never scanned.
+      let meta = null, head = true;
+      let last = null, userTurns = 0, cwd = '', skip = false;
+      eachLine(file, (line) => {
+        if (head) {
+          head = false;
+          try { meta = JSON.parse(line).payload; } catch { skip = true; return false; }
+          cwd = meta?.cwd || '';
+          if (scope !== 'all' && !(scope === 'exact' ? path.resolve(cwd) === projectDir : isInside(projectDir, cwd))) { skip = true; return false; }
+        }
         if (line.includes('"type":"UserMessage"')) userTurns++;   // event_msg item_completed, as forks.mjs counts them
         const m = /^\{"timestamp":"([^"]+)"/.exec(line);
         if (m) last = m[1];
-      }
+      });
+      if (skip) continue;
       const launch = codexLaunch(meta);
       out.push({
         source: 'codex', session: meta.id || path.basename(file, '.jsonl'), file,
@@ -419,10 +527,8 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const out = { configDirs: configDirs(), infra: findInfra(project) };
     console.log(JSON.stringify(out, null, 2));
   } else if (cmd === 'sessions') {
-    const metas = listSessions(project, {
-      scope: arg('scope', 'subtree'),
-      days: arg('days') ? Number(arg('days')) : null,
-      limit: arg('limit') ? Number(arg('limit')) : null,
+    const metas = selectSessions(project, {
+      ...selectionFromArgs(arg, (f) => process.argv.includes(f)),
       grep: arg('grep'),
       // The session running the audit is still being written and contains the
       // skill's own instructions — auditing it finds "problems" in the audit.
@@ -431,14 +537,14 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       // (166 of 202 in one project, 2026-09-23) — excluded by default, not a session to audit.
       includeAuto: process.argv.includes('--include-auto'),
       codex: !process.argv.includes('--no-codex'),
-      by: arg('by'),   // user | agent — who started the session (lib/origin.mjs)
     });
+    if (arg('write-sessions')) writeSessionsFile(arg('write-sessions'), metas);
     if (process.argv.includes('--json')) { console.log(JSON.stringify(metas, null, 2)); }
     else {
       const mb = (b) => (b / 1048576).toFixed(1) + 'M';
       const autoNote = !process.argv.includes('--include-auto') && metas.autoExcluded
         ? `  (+${metas.autoExcluded} automatic security-review sessions excluded — pass --include-auto)` : '';
-      console.log(`sessions: ${metas.length}  total: ${mb(metas.reduce((a, m) => a + m.bytes, 0))}${autoNote}\n`);
+      console.log(`${metas.selection.label}${autoNote}\n`);
       for (const m of metas) {
         const who = `${m.source === 'codex' ? 'codex ' : ''}${m.launchedBy === 'agent' ? `agent·${m.launch}` : 'user'}`;
         console.log(`${(m.started || '').slice(0, 16).replace('T', ' ')}  ${mb(m.bytes).padStart(6)}  ` +
@@ -447,7 +553,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       }
     }
   } else {
-    console.error('sessions [--exclude <sessionId>] [--include-auto] [--by user|agent] [--no-codex] · usage: discover.mjs config|sessions [--project dir] [--scope exact|subtree|all] [--days N] [--limit N] [--grep re] [--json]');
+    console.error('sessions [--exclude <sessionId>] [--include-auto] [--by user|agent] [--no-codex] · usage: discover.mjs config|sessions [--project dir] [--scope exact|subtree|all] [--days N | --since D --until D | --sessions-file F] [--limit N] [--grep re] [--write-sessions F] [--json]');
     process.exit(1);
   }
 }

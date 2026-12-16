@@ -10,7 +10,7 @@ Ranked list, most valuable first. One block per finding, short enough to decide 
 ```
 [1] <claim in one sentence>
     seen:  <N times across M sessions> · <anchor: session/timestamp>
-    class: missing | exists-but-did-not-fire | exists-but-too-broad
+    form: missing | exists-but-did-not-fire | exists-but-too-broad   (how it looks — never the ledger `class`)
     costs: <what it costs today>
     fix:   <exact change: file, and what it would say>
     →      accept / edit / reject ?
@@ -72,7 +72,9 @@ convention just because this skill has a path.
 - `class_ru` — what the owner reads in the nightly verdict message (effect-watch): the same class in plain Russian, short, in
   the owner's words (what broke, not the mechanism). `effect.mjs record` warns when it is missing.
 - `class` — the failure class in one sentence, the same words each time the same problem comes up: the history matches
-  returns on lens + class. The form words (missing, exists-but-did-not-fire, …) match nothing.
+  returns on class, across lenses (an audit names its own lenses). The form words (missing, exists-but-did-not-fire, recurred, …)
+  match nothing: 59 of 90 findings of one project carried a form word here and the history found 0 repeats. `runs.mjs` warns
+  when a ledger holds such findings. Optional `class_key` is a short stable slug of the defect, matched first.
 - **A fix that rotted** — the class is back after an accepted change — is one finding line in this shape, so every
   project writes it the same way:
   `"class":"fix-rotted","class_was":"<the class it had>","rotted_change":"C-<k>","fix_lived_days":<days from the change to the return>`.

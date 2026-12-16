@@ -89,6 +89,17 @@ export function readLedger(file) {
  * in a ledger, a later copy of C-148 had lost its regex backslashes (0 hits against 307), and one id got two verdicts.
  * The ledger itself is never rewritten.
  */
+/** Ledger rows with only the first copy of each change id kept (finding and other rows pass through). */
+export function uniqueRows(rows) {
+  const seen = new Set();
+  return rows.filter((r) => {
+    if (!r || r.type !== 'change' || typeof r.id !== 'string' || !r.id) return true;
+    if (seen.has(r.id)) return false;
+    seen.add(r.id);
+    return true;
+  });
+}
+
 export function changeRows(file) {
   const raw = readLedger(file);
   const rows = raw.filter((r) => r && r.type === 'change' && typeof r.id === 'string' && r.id);

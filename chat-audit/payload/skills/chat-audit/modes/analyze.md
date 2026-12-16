@@ -80,13 +80,14 @@ Every finding, no exceptions:
 claim:       <one sentence — what is wrong or missing>
 evidence:    <session id + timestamp + short quote or exact count>
 frequency:   <how many times, across how many sessions>
-class:       missing | exists-but-did-not-fire | exists-but-too-broad | already-solved
+form:        missing | exists-but-did-not-fire | exists-but-too-broad | already-solved
+class:       <the defect in one sentence, the same words each time — this, not `form`, is the ledger `class`>
 cost:        <what it costs now — turns wasted, work redone, question re-asked>
 fix:         <concrete: which skill/hook/memory file/instruction line, and what it says>
 confidence:  high | medium | low
 ```
 
-`class` is the field that makes the audit useful. Cross-check against recon before assigning it:
+`form` says how the finding looks; `class` names the defect and is what the history matches repeats on. Cross-check against recon before assigning it:
 
 - **missing** — nothing in the inventory covers this ground.
 - **exists-but-did-not-fire** — a skill, hook or rule covers it and the transcript shows it did not engage.
