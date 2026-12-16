@@ -165,6 +165,9 @@ The frequency and drift analysis is a generalized port of three tools built for 
   runs.md lenses, effect-watch verdicts), each with due date, check and last decision, flags `overdue` / `no-date` /
   `no-check`. A ledger item closes by an appended `deferred-result` line. Why: one project kept «check at the next audit»
   in 9 places and the audit read 2; the rest came back only when the owner remembered them.
+  `effect.mjs` reads `type:"recheck"` lines: a verdict re-taken by hand on the outcome replaces a proxy signal's verdict
+  in the table, marked «rechecked <date>». Why: 4 «harmful» and 5 «dead» of one ledger came from signals counting
+  something else, and every audit re-reported them.
 - **1.12.0** (2026-11-26) — lens history. Every ledger line carries `lens`; `runs.mjs` writes one note per project
   and lens into the vault (found → changed → effect → came back) and marks a change rotted when its class returns,
   with the change's lifetime (`class:"fix-rotted"` lines name it). `effect.mjs` measures numbers, not only regex

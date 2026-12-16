@@ -86,6 +86,11 @@ convention just because this skill has a path.
 - **Closing or re-dating a deferred item** of an earlier run is a new line, never an edit of the old one:
   `{"type":"deferred-result","ts":"<iso>","audit":"<audit of the item>","claim":"<its claim, verbatim>","result":"done|dropped|open","due":"<YYYY-MM-DD if open>","check":"<how>","note":"<why>"}`.
   The latest result per audit + claim wins; `done` and `dropped` take the item off the next `deferred.mjs` list.
+- **A change whose signal turned out a proxy** — it counts calls a later rule prescribes, or matches words that are not the
+  class, or divides by every session — gets its verdict re-taken on the outcome, appended as
+  `{"type":"recheck","ts":"<iso>","id":"C-<n>","verdict":"works|no-effect|harmful|dead|retired","measured":"<outcome and its numbers>","proxy":"<why the signal misled>","action":"kept|fixed <commit>|deleted <commit>|moved to <card>"}`.
+  `effect.mjs` prints the latest recheck instead of the signal's verdict, marked «rechecked <date>». A harmful or dead
+  row is rechecked before it is reverted: the revert is the action of a confirmed verdict, never of a proxy.
 
 This is what keeps the next run from repeating this one. Rejected findings matter most — without them recorded,
 the next audit cheerfully proposes the same thing again and the user loses trust in the tool.

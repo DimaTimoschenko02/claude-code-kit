@@ -736,11 +736,34 @@ export function measure({ project, ledger, ids = null, now = Date.now(), git: us
     measureGroup(project, group, now, scope, errors).forEach((r, i) => res.set(group[i], r));
   }
   // With `stats` (the CLI) a line that failed to measure becomes a diagnostic row instead of a hole or a crash.
-  return all.map((ch) => res.get(ch) ?? (stats ? {
+  return withRechecks(ledger, all.map((ch) => res.get(ch) ?? (stats ? {
     id: ch.id, source: ch.source || 'ledger', scope: ch.scope || null, ts: ch.ts, kind: ch.kind, class: ch.class,
     signal: ch.signal ? ch.signal.src : null, before: null, after: null, verdict: 'error', recorded: ch.verdict || null,
     action: 'fix the ledger line', note: errors?.get(ch.id) || 'not measured',
-  } : null));
+  } : null)));
+}
+
+/**
+ * A `type:"recheck"` line is a verdict taken by hand on the outcome when the change's signal turned out a proxy:
+ *   {"type":"recheck","ts":"<iso>","id":"C-n","verdict":"works|no-effect|harmful|dead|retired","measured":"<outcome and its
+ *    numbers>","proxy":"<why the signal misled>","action":"kept|fixed <commit>|deleted <commit>|moved to <card>"}
+ * The latest one per id replaces the printed verdict, recorded says «rechecked <date>», the signal's own verdict stays in
+ * `measured`. Why (2026-12-16): 4 «harmful» and 5 «dead» came from signals that counted something else — SendMessage
+ * calls that a later rule prescribes, «что за» inside «что записал», every session as the occasion of a call-transcript
+ * skill — and each audit re-reported them, since the ledger is never rewritten.
+ */
+export function withRechecks(ledger, rows) {
+  const latest = new Map();
+  for (const r of readLedger(ledger)) {
+    if (r && r.type === 'recheck' && typeof r.id === 'string' && r.verdict) latest.set(r.id, r);
+  }
+  if (!latest.size) return rows;
+  return rows.map((row) => {
+    const rc = row && latest.get(row.id);
+    if (!rc) return row;
+    return { ...row, measured: { verdict: row.verdict, before: row.before, after: row.after }, verdict: rc.verdict,
+      recorded: `rechecked ${String(rc.ts || '').slice(0, 10)}`, action: rc.action || '—', note: rc.measured || row.note };
+  });
 }
 
 /** One numeric signal of a change: the hand baseline when the line has one, else the 7 days before. */
