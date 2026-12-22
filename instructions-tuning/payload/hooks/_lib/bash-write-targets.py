@@ -27,7 +27,11 @@ mirror case `cd repo/apps/api && sed -i … src/x.ts` from the workspace root re
 Quotes, comments and heredoc bodies are read by `shell_text.scan`: a `;`, `>` or `<<EOF` inside a quoted string is
 text, not shell syntax.
 
-Usage: bash-write-targets.py <cwd>   (command on stdin)
+Usage: bash-write-targets.py [--named] <cwd>   (command on stdin)
+
+--named prints every path as `<kind>\t<path>`: `W` for the write targets above, `R` for the paths the command opens or
+lists (READERS, `cd`, `mkdir`, `< file`). A gate reads both from one start: a write is refused, a read earns its advance
+hint. A path the command only mentions is neither: a commit message, a grep pattern, an `echo`, a script it runs.
 """
 import os
 import re
@@ -39,6 +43,45 @@ from shell_text import OPENER, scan  # noqa: E402
 
 INTERPRETERS = ("python", "python3", "node", "perl", "ruby")
 SEG_WRITERS = {"rm", "mv", "truncate"}
+
+# --named: programs whose arguments are the files they open or list -> how many leading arguments are no path (the sed or
+# awk script, the grep pattern). Any other program's arguments are not read: `node .claude/hooks/x.mjs` runs a script,
+# `git commit -m "…"` holds text.
+READERS = {
+    **dict.fromkeys(("cat", "head", "tail", "less", "nl", "tac", "wc", "ls", "tree", "stat", "file", "diff", "cmp", "cut",
+                     "sort", "find", "cp", "cd", "pushd", "mkdir", "touch"), 0),
+    **dict.fromkeys(("sed", "awk", "jq", "grep", "egrep", "rg"), 1),
+}
+# Options whose value is the next word. `-e` / `-f` give the script or pattern, so no argument is one.
+READER_VALUES = {
+    **dict.fromkeys(("grep", "egrep", "rg"), {"-A", "-B", "-C", "-m", "-g", "-t", "-T", "--glob", "--type", "--include", "--exclude"}),
+    **dict.fromkeys(("head", "tail"), {"-n", "-c"}), "awk": {"-F", "-v"}, "cut": {"-d", "-c", "-f", "-b"},
+    "sort": {"-k", "-t"}, "ls": {"-I"}, "tree": {"-L", "-I", "-P"}, "stat": {"-c"}, "mkdir": {"-m"},
+}
+
+LEADS = {"do", "then", "else", "if", "while", "until", "!", "{", "time", "sudo", "command"}  # words before a program
+
+
+def read_args(prog, words):
+    """The path arguments of a READERS program."""
+    skip, values, out, i = READERS[prog], READER_VALUES.get(prog, set()), [], 0
+    while i < len(words):
+        w = words[i]
+        i += 1
+        if prog == "find" and (w.startswith("-") or w in ("(", "!")):
+            break  # the starting points come before the expression
+        if prog == "jq" and w in ("--arg", "--argjson", "--slurpfile", "--rawfile"):
+            i += 2
+        elif skip and w in ("-e", "-f", "--regexp", "--file"):
+            skip = 0
+            i += 1
+        elif w in values:
+            i += 1
+        elif skip and w == "--files":  # `rg --files dir` takes no pattern
+            skip = 0
+        elif w and not w.startswith("-"):
+            out.append(w)
+    return out[skip:]
 
 # Interpreter heredoc bodies — heredoc_targets(). In a statement's code string literal i stands as \x01i\x02, so a
 # bracket, `#` or `;` inside a string is text.
@@ -368,11 +411,13 @@ def heredoc_targets(body, js, argv):
 
 
 def main():
+    named = "--named" in sys.argv[1:]
+    argv0 = [a for a in sys.argv[1:] if a != "--named"]
     # The command and the paths are UTF-8 whatever the locale says. Under Windows' cp1252 the A0 byte of «Р» read as a
     # no-break space, `\s` cut `> /tmp/Рецепт.md` to `/tmp/\xd0`, and the gate checked a path nobody wrote.
     sys.stdin.reconfigure(encoding="utf-8", errors="surrogateescape")
     sys.stdout.reconfigure(encoding="utf-8", errors="surrogateescape")
-    cwd = sys.argv[1] if len(sys.argv) > 1 else os.getcwd()
+    cwd = argv0[0] if argv0 else os.getcwd()
     cmd = sys.stdin.read()
     shell, mask, bodies = scan(cmd)
 
@@ -388,17 +433,22 @@ def main():
             )
         return os.path.expanduser(s)
 
+    # A loop's name stands for the first word it walks. Only the reads use it: `for f in a/*.md; do head $f` opens a/.
+    loops = {k: v.strip("'\"") for k, v in re.findall(r"\bfor\s+(\w+)\s+in\s+(\"[^\"]*\"|'[^']*'|[^\s;&|]+)", shell)} if named else {}
     found = []
+    opened = []
     here = [cwd]  # the shell's directory at this point of the command; None after a cd we cannot resolve
     subshells = []  # directory to restore when a ( … ) subshell closes
 
-    def add(p):
+    def add(p, into=found):
+        if into is opened:
+            p = re.sub(r"\$\{(\w+)\}|\$(\w+)", lambda m: loops.get(m.group(1) or m.group(2), m.group(0)), p)
         p = expand(p).strip("'\"")
         if not p or p.startswith("-") or p.startswith("/dev/") or "$" in p:
             return
         if not os.path.isabs(p) and here[0] is None:
             return  # relative to an unknown directory: drop rather than guess
-        found.append(os.path.normpath(os.path.join(here[0] or "/", p)))
+        into.append(os.path.normpath(os.path.join(here[0] or "/", p)))
 
     def change_dir(args):
         target = expand(args[0] if args else "~").strip("'\"")
@@ -445,6 +495,17 @@ def main():
                 script_args.append(expand(t))
         argv = (["node", "-"] if interpreter.startswith("node") else ["-"]) + script_args
         heredoc_ctx += [(here[0], interpreter, argv)] * len(OPENER.findall(seg_mask))
+        if named:
+            for m in re.finditer(r"(?<!<)<(?![<(&])\s*(\"[^\"]+\"|'[^']+'|[^\s;&|<>]+)", seg_mask):
+                add(seg[m.start(1):m.end(1)], opened)
+                kept[m.start():m.end()] = " " * (m.end() - m.start())
+            words = [w for w in tokens("".join(kept)) if not w.startswith("<<")]
+            while words and (words[0] in LEADS or re.match(r"[A-Za-z_]\w*=", words[0])):
+                words = words[1:]
+            reader = os.path.basename(words[0]) if words else ""
+            if reader in READERS:
+                for a in read_args(reader, words[1:]):
+                    add(a, opened)
         if prog in ("cd", "pushd"):
             change_dir([t for t in tok[1:] if t == "-" or not t.startswith("-")])
         args, skip = [], False
@@ -483,11 +544,12 @@ def main():
         for p in heredoc_targets(body, interpreter.startswith("node"), argv):
             add(p)
 
-    seen = set()
-    for p in found:
-        if p not in seen:
-            seen.add(p)
-            print(p)
+    if named:
+        for kind, p in dict.fromkeys([("W", p) for p in found] + [("R", p) for p in opened]):
+            print(f"{kind}\t{p}")
+        return
+    for p in dict.fromkeys(found):
+        print(p)
 
 
 if __name__ == "__main__":

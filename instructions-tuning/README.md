@@ -19,6 +19,10 @@ before touching those files.
 - **Gate:** `skill-gate-guard.sh` (PreToolUse Write|Edit|Bash) — blocks an edit to a
   *governed* path until its owner skill was invoked **this context window**. Pure
   prose is advisory; the gate is the deterministic backstop for "must invoke first".
+- **Advance hint** (node engine, `skill-gate-guard.mjs`): the first Bash command that opens or lists a path of a zone
+  passes with one context line naming the skill, so the session loads it before the write instead of being refused.
+  Once per session or subagent, skill and compaction; silent for agents without Write/Edit and for a path the command
+  only mentions (a commit message, a grep pattern). State: `.claude/state/skill-gate-hint/`.
 - **Config-driven:** which paths require which skill is a per-project JSON map. The
   hook is generic — it can gate any skill, not only `instructions-tuning`.
 - **Portability:** drops into any project (plain git repo or notes vault). Requires `jq`.

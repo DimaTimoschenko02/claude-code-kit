@@ -268,6 +268,46 @@ class OtherBranchesUnchanged(unittest.TestCase):
         self.assertEqual(targets(cmd), ["/v/x.md"])
 
 
+def named(cmd, cwd="/w"):
+    out = subprocess.run([sys.executable, "-B", SCRIPT, "--named", cwd], input=cmd.encode("utf-8"),
+                         capture_output=True).stdout.decode("utf-8")
+    got = {"W": [], "R": []}
+    for line in out.splitlines():
+        got[line[0]].append(line[2:])
+    return got
+
+
+class NamedPaths(unittest.TestCase):
+    """--named: what a command opens or lists is told apart from what it writes and from paths it only mentions."""
+
+    def reads(self, cmd, *paths):
+        got = named(cmd)
+        self.assertEqual(sorted(got["R"]), sorted(paths), cmd)
+        self.assertEqual(got["W"], targets(cmd), cmd)
+
+    def test_opened_files_and_listed_folders(self):
+        self.reads("cat brain/a.md | head -5", "/w/brain/a.md")
+        self.reads("ls -la brain", "/w/brain")
+        self.reads("sed -n 1,40p brain/a.md", "/w/brain/a.md")
+        self.reads("cd brain && cat a.md", "/w/brain", "/w/brain/a.md")
+        self.reads("node x.mjs < brain/a.md", "/w/brain/a.md")
+        self.reads("for f in brain/*.md; do head -3 $f; done", "/w/brain/*.md")  # a loop: its first word
+
+    def test_grep_file_is_opened_its_pattern_is_not(self):
+        self.reads("grep -n 'brain/' src/x.md", "/w/src/x.md")
+        self.reads("grep -rn -e brain/a.md src", "/w/src")
+
+    def test_mentions_are_silent(self):
+        self.reads("git commit -m 'move brain/a.md out'")
+        self.reads("echo brain/a.md")
+        self.reads("node run.mjs <<'EOF'\ncat brain/a.md\nEOF")
+
+    def test_write_is_a_write(self):
+        got = named("cat brain/a.md && sed -i s/a/b/ brain/b.md")
+        self.assertEqual(got["W"], ["/w/brain/b.md"])
+        self.assertIn("/w/brain/a.md", got["R"])
+
+
 if __name__ == "__main__":
     unittest.main()
 
