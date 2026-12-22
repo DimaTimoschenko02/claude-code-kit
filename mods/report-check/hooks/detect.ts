@@ -86,22 +86,111 @@ export function findStub(text: string, via: Via): Finding | null {
  */
 const UNCHECKED = /(^|[^а-яё])не\s+(проверял|проверил|проверено|открывал|открыл|смотрел|посмотрел|читал|прочитал|дочитал|запускал|запустил|сверял|сверил|мерил|замерял)(?![а-яё])|\bnot\s+checked\b|\b(did\s+not|didn['’]t)\s+(check|open|read|run|verify)\b|\bunverified\b/i
 
-/** A closed door's error carried on the line: an error word, an exit code, an HTTP status. Lenient on purpose. */
-const ERROR = /(error|ошибк|denied|refused|forbidden|ENOENT|EACCES|EPERM|not\s+found|no\s+such|timed?\s*out|таймаут|не\s+найден|отказ|отклон|exit\s*(code\s*)?[1-9]|код\s+выхода\s+[1-9]|(?<![\d.,])[45]\d\d(?![\d,]|\.\d)|fatal|failed|blocked|заблокир|unauthori[sz]ed|permission)/i
+/**
+ * A closed door's error: a verbatim error, an exit code, an HTTP status said to be one. A word that is the subject of the
+ * line («причина отказов», `state=blocked`, a unit «в failed», `onRefetchError`, «во всех 443 ходах») is no closed door.
+ */
+const ERROR = new RegExp(
+  [
+    /(?<![\w./|=-])errors?(?![\w./|-])/,
+    /ошибк(а|у|ой|и)(\s*:|\s*(→|[—–-])?\s*\(?[`«"\d])/,
+    /denied|refused|forbidden|ENOENT|EACCES|EPERM|unauthori[sz]ed|not\s+found|no\s+such/,
+    /timed?[\s-]*out(?![\w`])|таймаут/,
+    /(?<![а-яё])отказ(ал[аои]?|ано)?(?![а-яё])|отклон|заблокир/,
+    /exit\s*(code\s*)?[1-9]|код\s+выхода\s+[1-9]/,
+    /(HTTP|статус|status|код|вернул[аои]?|ответил[аои]?|→|(?<!(id|qty|quantity|count|limit|port)\s{0,2})=)\s*`?[45]\d\d(?![\d,]|\s+(строк|запис|книг|товар|позици|файл|карточ|сообщени|коммит|символ|знак|хит|совпадени|заказ|раз))/,
+    /(?<![\d.,:#-])[45]\d\d\s+(Unauthorized|Forbidden|Not\s+Found|Bad|Internal|Service|Gateway|Too\s+Many)/,
+    /fatal(:|\s+error)|(?<![\w=|-])blocked(:|\s+(by|on))|(?<![\w=|-])failed(:|\s+(to|with)(?!\w))|(connection|authentication|login|request|fetch|verification)\s+failed/,
+  ]
+    .map(r => r.source)
+    .join('|'),
+  'i',
+)
+
+/** The step would change something, or a rule forbids it: a closed door that prints no error. */
+const FORBIDDEN =
+  /(?<![а-яё])(меняет|изменит|изменил[аои]?\s+бы|перезапишет)(?!\s+ли)\s+([^\s.;]+\s+){0,2}(состояни|рабоч|данны|файл|окружени)|(?<![а-яё])(шл[её]т|отправит|отправляет)(?!\s+ли)\s+([^\s.;]+\s+)?(сообщени|письм)|(?<![а-яё])побоч(к[аи]|н\S+\s+эффект)|(?<![а-яё])запрещ[её]н[аоы]?(?![а-яё]|\s+ли)|(правил[оа]|бриф|устав|задание|инструкция)\s+([^\s.;]+\s+)?запреща[ею]т/i
+
+/** «Команду не запускал, файл не создавал»: a reader says it did not act on a command it met in a log or a page. */
+const NOT_ACTED = /команд[уы]\s+(я\s+)?не\s+запускал[^.;]{0,120}(?<![а-яё])не\s+(создавал|менял|удалял|отправлял)(?![а-яё])/i
+
+/**
+ * The assignment left it out, in the assignment's words. «По условию» alone may be a filter's condition and «по
+ * инструкции» a manual, so they count next to the verb, as an aside of their own, or as the assignment's.
+ */
+const SCOPE = new RegExp(
+  [
+    /(?<!не\s)по\s+(условию|заданию|брифу|инструкции)\s+(задачи|задания|вопроса|брифа|не\s+нуж)/,
+    /(не\s+[а-яё]+(л|лись|лось)\s+|[—–(,:]\s*)по\s+(условию|заданию|брифу|инструкции)(?=\s*([.;,)]|$))/,
+    /как\s+(ты\s+)?просили?(?![а-яё])/,
+    /(?<![а-яё])не\s+(просили?|спрашивали?)(?![а-яё]|\s+[а-яё]+ть(?![а-яё]))/,
+    /вне\s+(задания|брифа|вопроса|([^\s.;]+\s+)?источников\s+вопроса)(?![а-яё])/,
+    /не\s+входил[оаи]?\s+в\s+(задани|бриф|вопрос|\d+\s+вопрос)/,
+  ]
+    .map(r => r.source)
+    .join('|'),
+  'i',
+)
+
+/** «Тесты не запускал»: a reader runs no tests or builds, so the words say how it read, not what it skipped. */
+const RUNS = '(тест(ы|ов)?|сборк[иу])(?![а-яё])'
+const NOT_A_RUNNER = new RegExp(`(?<!\\sи\\s)(?<![а-яё])(${RUNS}\\s+и\\s+)?${RUNS}\\s+(я\\s+)?не\\s+запускал(?![а-яё])|не\\s+запускал\\s+(${RUNS}\\s+и\\s+)?${RUNS}(?=\\s*([.;:)]|$|[—–]|,\\s*(только|я|но)\\s))`, 'gi')
+
+/** «Не проверял, что скрипт меняет файлы»: the clause names the gap, it gives no reason. */
+const OBJECT = /(не\s+провер[а-яё]+|не\s+(?:смотрел|сверял|мерил)),?\s+(?:что|как(?!\s+(?:ты\s+)?просил)|как(?:ой|ая|ие|ое|ую)|кто|где|когда|почему|зачем|чем|сколько|[^\s,]+\s+ли)(?![а-яё])[^—–:(;,]*/gi
+
+/** The clauses of a line: sentences and what «;» parts, but not inside brackets. */
+const clauses = (s: string): string[] => s.split(/(?<=[.!?])\s+(?=[^а-яёa-z]|$)|;\s+(?![^()]*\))/)
+
+/** A reason in the clause's own words: the scope anywhere; a ban or a side effect after the verb it explains. */
+function isReasoned(clause: string): boolean {
+  const s = clause.replace(OBJECT, '$1 ')
+  const at = Math.max(0, /поэтому/i.test(s) ? 0 : s.search(UNCHECKED))
+  return SCOPE.test(s) || NOT_ACTED.test(s) || FORBIDDEN.test(s.slice(at))
+}
+
+/** «Не проверял: A — вне задания; B»: B is a place too unless it says something of its own. */
+const LIST = /не\s+провер[а-яё]+[^—–:;.]{0,30}:\s/i
+const SAYS_SOMETHING = /\s[—–-]\s|[(:]|(?<![а-яё])(есть|нет|только)(?![а-яё])/i
+
+/** Whether a line still holds a gap once «тесты не запускал» is taken out and every explained clause let through. */
+function hasGap(bare: string): boolean {
+  let inList = false
+  for (const c of clauses(bare.replace(NOT_A_RUNNER, ' '))) {
+    const says = UNCHECKED.test(c)
+    if ((says || (inList && !SAYS_SOMETHING.test(c) && /[\wа-яё`]/i.test(c))) && !isReasoned(c)) return true
+    inList = LIST.test(c) || (inList && !says && !/[.!?]\s*$/.test(c))
+  }
+  return false
+}
+
+/** «Дверь закрыта (ниже)»: the error stands further down the report. */
+const BELOW = /(двер[ьи]|ошибк[аи])[^.;]*(?<![а-яё])ниже(?![а-яё])/i
 
 /** «Не проверял: —», «not checked: nothing»: an empty list of places. */
 const NOTHING = /:\**\s*(—|–|-|нет|ничего|nothing|none|n\/a)\.?\s*$/i
 
-/** A label line (`**Не проверял:**`, `## Not checked`, `Unverified:`) whose places follow as lines of their own. */
+/** «Не найдено / не проверено:» heads searches that came up empty as well as gaps. */
+const NOT_FOUND = /не\s+найдено/gi
+
+/** A label line (`**Не проверял:**`, `## Not checked`, `Не найдено / не проверено:`) whose places follow as lines of their own. */
 const isLabel = (bare: string): boolean =>
   UNCHECKED.test(bare) &&
   bare
+    .replace(NOT_FOUND, ' ')
     .replace(UNCHECKED, ' ')
     .replace(/(^|\s)(я|i|что|what|places?|места?)(?=\s|$)/gi, ' ')
-    .replace(/[*_#\-\s:.—–]+/g, '') === '' &&
+    .replace(/[*_#/\-\s:.—–]+/g, '') === '' &&
   /(:\**\s*$|^\s*#)/.test(bare)
 
 const isItem = (bare: string): boolean => /^\s*([-*+]|\d+[.)])\s+/.test(bare)
+
+/** An empty search under a mixed label: the reader looked. */
+const LOOKED = /не\s+наш[её]л|не\s+найден|(?<!не\s)(?<![а-яё])искал(?![а-яё])/i
+
+/** A place listed under a label: the whole line is one gap unless it says why, or what the search was. */
+const isClosedPlace = (l: { raw: string; bare: string }, mixed: boolean): boolean =>
+  ERROR.test(l.raw) || NOTHING.test(l.bare) || (UNCHECKED.test(l.bare) ? !hasGap(l.bare) : isReasoned(l.bare) || (mixed && LOOKED.test(l.bare)))
 
 export function findUnchecked(text: string): Finding | null {
   const lines = proseLines(text)
@@ -112,17 +201,22 @@ export function findUnchecked(text: string): Finding | null {
     if (!UNCHECKED.test(bare) || NOTHING.test(bare) || /^\s*\|/.test(bare)) continue
     if (isLabel(bare)) {
       // its places: the lines below up to a blank line or the next heading
+      const mixed = bare.search(NOT_FOUND) !== -1
       for (let j = i + 1; j < lines.length; j++) {
         const next = lines[j] ?? { raw: '', bare: '' }
         if (next.bare.trim() === '' || /^\s*(#|\*\*[^*]+\*\*\s*$)/.test(next.bare)) break
-        if (!ERROR.test(next.raw) && !NOTHING.test(next.bare)) places.push(clip(next.raw))
+        if (!isClosedPlace(next, mixed)) places.push(clip(next.raw))
         i = j
       }
       continue
     }
-    // a list item may carry its error on a wrapped line below
-    const wrapped = lines[i + 1] !== undefined && !isItem(lines[i + 1]?.bare ?? '') && lines[i + 1]?.bare.trim() !== '' ? lines[i + 1]?.raw ?? '' : ''
-    if (!ERROR.test(raw) && !ERROR.test(wrapped)) places.push(clip(raw))
+    if (ERROR.test(raw) || !hasGap(bare)) continue
+    // a list item may carry its error on a wrapped line below: indented, or going on with an unfinished sentence
+    const next = lines[i + 1]
+    const isWrapped = next !== undefined && next.bare.trim() !== '' && !isItem(next.bare) && (/^\s/.test(next.raw) || !/[.!?]\W*$/.test(bare))
+    if (isWrapped && ERROR.test(next.raw)) continue
+    if (BELOW.test(bare) && lines.slice(i + 1).some(l => ERROR.test(l.raw))) continue
+    places.push(clip(raw))
   }
   return places.length === 0 ? null : { rule: 'unchecked', kind: 'unchecked', lines: places }
 }

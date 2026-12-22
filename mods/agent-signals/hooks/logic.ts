@@ -223,12 +223,20 @@ export function siblingRoots(projectDir: string, home: string): string[] {
   return out
 }
 
-/** A task id in the call: the first `ABC-123` in its description, then in its brief; standards (UTF-8, SHA-256) are not tasks. */
+/** Task ids (`ABC-123`) in reading order; standards (UTF-8, SHA-256) are not tasks. */
 const NOT_TASKS = new Set(['UTF', 'ISO', 'SHA', 'RFC', 'CVE', 'TLS', 'SSL', 'HTTP', 'HTTPS', 'ES', 'MD', 'UTC', 'GMT', 'IEEE', 'ECMA'])
-export function taskIdOf(...texts: readonly string[]): string {
-  for (const t of texts)
-    for (const m of t.matchAll(/\b([A-Z][A-Z0-9]{1,7})-\d+\b/g)) if (!NOT_TASKS.has(m[1] ?? '')) return m[0]
-  return '—'
+const taskIdsIn = (text: string): string[] => [...text.matchAll(/\b([A-Z][A-Z0-9]{1,7})-\d+\b/g)].filter(m => !NOT_TASKS.has(m[1] ?? '')).map(m => m[0])
+
+/** A task id in the call: the first one of its description, then of its brief. */
+export const taskIdOf = (...texts: readonly string[]): string => texts.flatMap(taskIdsIn)[0] ?? '—'
+
+/**
+ * The task an entry stands under. Its own «задача» line names what the run was about; the call's id comes from a brief
+ * where a contract or a neighbour's card can stand first, so it counts only when the line names it too or names none.
+ */
+export function entryTaskId(taskLine: string, callId: string): string {
+  const own = taskIdsIn(taskLine)
+  return own.includes(callId) ? callId : own[0] ?? callId
 }
 
 /** The definition's commit as `git log -1 --format=%h` printed it; anything else (no repo, no commit, an error) is `вне git`. */
@@ -725,7 +733,7 @@ const LESSONS: readonly [keyof Lessons, string][] = [
 export function entryText(w: OutcomeWindow, f: Fields, at: number, sid: string): string {
   const lessons = LESSONS.filter(([k]) => safe(f.lessons[k]) !== '').map(([k, label]) => `- ${label}: ${safe(f.lessons[k])}`)
   return [
-    `## ${headingTime(at)} · ${w.agent.project} · сессия ${sid.slice(0, 8)} · ${taskIdOf(w.description, w.brief)}`,
+    `## ${headingTime(at)} · ${w.agent.project} · сессия ${sid.slice(0, 8)} · ${entryTaskId(f.task, taskIdOf(w.description, w.brief))}`,
     `- тип: ${f.kind}`,
     `- задача: ${safe(f.task)}`,
     `- вердикт агента: ${safe(f.verdict) || '—'}`,
