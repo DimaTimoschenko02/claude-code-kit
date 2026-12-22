@@ -547,6 +547,25 @@ function hideQuoted(m: string, name: string, raw: string, head: string): string 
   return core === null ? m : `${head}${swap(raw, core, name)}`
 }
 
+/** A token of a `PASS:` line that reads as a password: letters with a digit or with a sign prose does not use. */
+const PASSWORD_LIKE = /^(?=.*[A-Za-z])(?=.*[\d!@#$%^&*+=~?|\\]).{6,}$/
+/** The same for a token further in the line, where hashes and versions stand: both cases and a digit or a sign. */
+const PASSWORD_LIKE_STRICT = /^(?=.*[a-z])(?=.*[A-Z])(?=.*[\d!@#$%^&*+=~?|\\]).{8,}$/
+const TASK_ID = /^[A-Z][A-Z0-9]{1,7}-\d+$/
+
+/**
+ * A lone `PASS:` is a check's verdict as often as a password's name (`PASS: the diff matches the spec`), and hiding to
+ * the end of the line swallowed the verdict's text. One token after it is a value as before; several are prose unless
+ * one of them reads as a password. A task id is the token prose holds that looks like one.
+ */
+function isVerdict(name: string, raw: string): boolean {
+  if (name !== 'PASS') return false
+  const [first = '', ...rest] = raw.trim().split(/\s+/).map(w => w.replace(/[.,:;!?)]+$/, ''))
+  if (rest.length === 0 || rest[0]!.startsWith('#')) return false
+  if (!TASK_ID.test(first) && PASSWORD_LIKE.test(first)) return false
+  return !rest.some(w => !TASK_ID.test(w) && PASSWORD_LIKE_STRICT.test(w))
+}
+
 /** XML elements and attributes holding a credential. */
 function redactXml(t: string): string {
   if (!t.includes('</') && !t.includes('/>')) return t
@@ -645,6 +664,7 @@ function redactAssignments(t: string): string {
     t = t.replace(COLON_RE, (m, pre: string, name: string, sep: string, raw: string) => {
       if (!isSecretName(name)) return m
       const [inner, q] = unquote(raw)
+      if (q === '' && isVerdict(name, inner)) return m
       if (q === '' && /^(bearer|basic|token|bot)\s+\S/i.test(inner)) {
         const tok = inner.replace(/^\S+\s+/, '').split(/\s/)[0]!.replace(/[.,;]$/, '')
         return tok.length >= 6 && !isReference(tok) && !isPlaceholder(tok) ? `${pre}${name}${sep}${swap(raw, tok, name)}` : m
@@ -933,6 +953,9 @@ export function inputHasPlaceholder(input: Record<string, unknown>): boolean {
 
 export type Pair = readonly [name: string, value: string]
 
+/** A database URL up to its query. */
+const DB_URL_PATH = /^(?:postgres(?:ql)?|mysql|mariadb|mongodb|sqlserver|cockroachdb)(?:\+[a-z0-9]+)?:\/\/[^?#]*/i
+
 /** Known secrets from NAME=value pairs: whole values, URL passwords, random URL segments, app-password variants. */
 export function secretsFromPairs(pairs: readonly Pair[]): Secret[] {
   const out: Secret[] = []
@@ -947,7 +970,9 @@ export function secretsFromPairs(pairs: readonly Pair[]): Secret[] {
       if (pass && isKnownCandidate(pass, true)) out.push({ name, value: pass })
       if (pass && pass !== userinfo.slice(colon + 1) && isKnownCandidate(userinfo.slice(colon + 1), true)) out.push({ name, value: userinfo.slice(colon + 1) })
       if (colon < 0 && secretName && userinfo.length >= 8 && isKnownCandidate(userinfo, true)) out.push({ name, value: userinfo })
-      for (const seg of value.replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '').split(/[/?&=#]+/)) {
+      // a database URL's path is the database's name (`…/acme_wt_12`), printed by every tool; its query may hold a password
+      const rest = value.replace(DB_URL_PATH, '').replace(/^[a-z][a-z0-9+.-]*:\/\/[^/]*/i, '')
+      for (const seg of rest.split(/[/?&=#]+/)) {
         if (isKnownCandidate(seg, false)) out.push({ name, value: seg })
       }
       continue
