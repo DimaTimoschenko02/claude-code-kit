@@ -28,7 +28,8 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { scrub, scrubHead, scrubTail } from './scrub.mjs';
-import { codexTitles, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
+import { codexTitles, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
+import { isCodexLog, logBytes, logName } from './codex-log.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
 import { extractFacts } from './facts.mjs';
 
@@ -253,7 +254,7 @@ export function extractSession(file, opts = {}) {
 // What Codex writes in the user role itself: project instructions, environment, skills.
 const CODEX_SYSTEMISH = /^\s*(# AGENTS\.md instructions|<(environment_context|user_instructions|INSTRUCTIONS|skill|turn_aborted)\b)/;
 
-/** The same slice from a Codex rollout (~/.codex/sessions/**\/rollout-*.jsonl): finished items, not raw responses. */
+/** The same slice from a Codex rollout (~/.codex/sessions/**\/rollout-*.jsonl, packed or not): finished items, not raw responses. */
 export function extractCodexSession(file, opts = {}) {
   const { maxTurnChars = 1200, pairChars = 0 } = opts;
   let meta = {};
@@ -269,7 +270,7 @@ export function extractCodexSession(file, opts = {}) {
     return { ts: replyTs, chars: full.length, head: whole === null ? scrubHead(full, half) : whole.slice(0, half),
              tail: whole === null ? scrubTail(full, half) : whole.slice(half), truncated: full.length > pairChars };
   };
-  for (const line of fs.readFileSync(file, 'utf8').split('\n')) {
+  for (const line of linesOf(file, { maxLine: Infinity })) {
     if (!line) continue;
     let o;
     try { o = JSON.parse(line); } catch { continue; }
@@ -312,7 +313,7 @@ export function extractCodexSession(file, opts = {}) {
   }
   const top = opts.top || 40;
   const launch = codexLaunch(meta);
-  const session = meta.id || path.basename(file, '.jsonl');
+  const session = meta.id || logName(file);
   const title = codexTitles()[session];
   return {
     session, file, source: 'codex', launchedBy: launch.by, launch: launch.how,
@@ -322,7 +323,7 @@ export function extractCodexSession(file, opts = {}) {
       userTurns: out.userTurns.length, agentPrompts: out.agentPrompts.length, sidechainTurns: 0,
       correctionHints: out.correctionHints.length, interruptions: out.interruptions, compactions: out.compactions,
       errors: out.errors.length, toolCalls: [...out.toolCounts.values()].reduce((a, b) => a + b, 0),
-      agentCalls: 0, skillCalls: 0, longTurns: 0, bytes: fs.statSync(file).size,
+      agentCalls: 0, skillCalls: 0, longTurns: 0, bytes: logBytes(file),
     },
     tools: topN(out.toolCounts, top), bashHeads: topN(out.bashHeads, top),
     bashRepeats: topN(out.bashShapes, top).filter((r) => r.count >= 3), filesTouched: topN(out.filesTouched, top),
@@ -333,11 +334,8 @@ export function extractCodexSession(file, opts = {}) {
 
 /** Claude transcript or Codex rollout, told apart by the first record. */
 export function extractAny(file, opts = {}) {
-  const fd = fs.openSync(file, 'r');
-  const head = Buffer.alloc(512);
-  const n = fs.readSync(fd, head, 0, 512, 0);
-  fs.closeSync(fd);
-  return /"type":"session_meta"/.test(head.subarray(0, n).toString('utf8')) ? extractCodexSession(file, opts) : extractSession(file, opts);
+  const [first = ''] = linesOf(file, { maxLine: 512 });
+  return /"type":"session_meta"/.test(first) ? extractCodexSession(file, opts) : extractSession(file, opts);
 }
 
 // ---------------------------------------------------------------------- CLI
@@ -372,7 +370,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
                     maxKb: Number(arg('max-kb', 160)) };
     const slices = [];
     for (const f of files) {
-      if (/[\\/]rollout-[^\\/]*\.jsonl$/.test(f)) { console.error(`skip ${f}: --facts reads Claude transcripts only`); continue; }
+      if (isCodexLog(f)) { console.error(`skip ${f}: --facts reads Claude transcripts only`); continue; }
       try { slices.push(extractFacts(f, fopts)); } catch (e) { console.error(`skip ${f}: ${e.message}`); }
     }
     const payload = JSON.stringify({ generated: new Date().toISOString(), mode: 'facts', sessions: slices.length, slices }, null, 1);

@@ -24,6 +24,7 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
+import { codexLogDirs, codexLogs, logBytes, logChunks, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
 const isInside = (dir, p) => { const rel = path.relative(dir, p); return rel === '' || (!rel.startsWith('..') && !path.isAbsolute(rel)); };
@@ -154,33 +155,28 @@ export function projectFolders(projectDir, scope = 'subtree') {
 /**
  * Lazy line-by-line read: memory is one 1 MB chunk plus the current line, not the file. Why (2026-12-16): listing 562
  * sessions read all 2.1 GB of Codex rollouts whole and split them — 1.7 GB peak RSS for a 20-day memory-recall.
+ * A packed Codex log (.jsonl.zst) is unpacked on the way (codex-log.mjs): its head first, the whole only if read on.
  * A line longer than `maxLine` (a base64 image, a pasted dump) is yielded cut to its first `maxLine` bytes — JSON.parse
  * fails on it and callers skip it, but its head still carries the timestamp and type. One such line held 400 MB.
  */
 export function* linesOf(file, { maxLine = 4 << 20 } = {}) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const buf = Buffer.allocUnsafe(1 << 20);
-    let pieces = [], size = 0, over = false, n;
-    const take = (from, to) => {
-      if (over) return;
-      const len = Math.min(to - from, maxLine - size);
-      if (len > 0) { pieces.push(Buffer.from(buf.subarray(from, from + len))); size += len; }
-      if (to - from > len) over = true;
-    };
-    const flush = () => { const line = Buffer.concat(pieces).toString('utf8'); pieces = []; size = 0; over = false; return line; };
-    while ((n = fs.readSync(fd, buf, 0, buf.length, null)) > 0) {
-      let start = 0;
-      for (;;) {
-        const nl = start < n ? buf.indexOf(10, start) : -1;
-        if (nl < 0 || nl >= n) { take(start, n); break; }
-        take(start, nl);
-        yield flush();
-        start = nl + 1;
-      }
+  let pieces = [], size = 0, over = false;
+  const take = (part) => {
+    if (over) return;
+    const len = Math.min(part.length, maxLine - size);
+    if (len > 0) { pieces.push(Buffer.from(part.subarray(0, len))); size += len; }
+    if (part.length > len) over = true;
+  };
+  const flush = () => { const line = Buffer.concat(pieces).toString('utf8'); pieces = []; size = 0; over = false; return line; };
+  for (const buf of logChunks(file)) {
+    let start = 0;
+    for (let nl; (nl = buf.indexOf(10, start)) >= 0; start = nl + 1) {
+      take(buf.subarray(start, nl));
+      yield flush();
     }
-    if (size) yield flush();
-  } finally { fs.closeSync(fd); }
+    take(buf.subarray(start));
+  }
+  if (size) yield flush();
 }
 
 /** Callback form of linesOf: `fn(line)` returning `false` stops early (a Codex rollout of another project needs one line). */
@@ -276,10 +272,12 @@ export function selectSessions(projectDir, opts = {}) {
     // resolved against Codex too: a tool that cannot read Codex drops those entries below, it does not call them missing
     const all = listSessions(projectDir, { ...opts, codex: true, days: null, since: null, until: null, limit: null, includeAuto: true });
     const byFile = new Map(all.map((m) => [path.resolve(m.file), m]));
+    // A list written last week names `….jsonl`; Codex has packed or archived the file since, the log is the same.
+    const byName = new Map(all.map((m) => [logName(m.file), m]));
     const picked = new Map();
     const missing = [];
     for (const w of wanted) {
-      const hit = byFile.get(path.resolve(w)) || all.find((m) => m.session.startsWith(path.basename(w, '.jsonl')));
+      const hit = byFile.get(path.resolve(w)) || byName.get(logName(w)) || all.find((m) => m.session.startsWith(logName(w)));
       if (hit) picked.set(hit.file, hit); else missing.push(w);
     }
     if (missing.length) console.error(`sessions file: ${missing.length} entr${missing.length > 1 ? 'ies' : 'y'} matched no session: ${missing.slice(0, 5).join(', ')}`);
@@ -364,16 +362,6 @@ export function listSessions(projectDir, opts = {}) {
 
 const CODEX_HOME = process.env.CODEX_HOME || path.join(HOME, '.codex');
 
-function* codexRollouts(dir) {
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) yield* codexRollouts(p);
-    else if (e.name.startsWith('rollout-') && e.name.endsWith('.jsonl')) yield p;
-  }
-}
-
 export function codexTitles() {
   const out = {};
   try {
@@ -384,17 +372,17 @@ export function codexTitles() {
   return out;
 }
 
-/** Codex rollouts (live and archived) whose cwd belongs to the project, in the same shape as sessionMeta. */
+/** Codex rollouts (live and archived, packed or not) whose cwd belongs to the project, in the same shape as sessionMeta. */
 export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } = {}) {
   const titles = codexTitles();
   const out = [];
-  for (const root of [path.join(CODEX_HOME, 'sessions'), path.join(CODEX_HOME, 'archived_sessions')]) {
-    for (const file of codexRollouts(root)) {
-      const st = fs.statSync(file);
-      if (cutoff && st.mtime.getTime() < cutoff) continue;
-      // The first line names the cwd: a rollout of another project is dropped after one line, never scanned.
-      let meta = null, head = true;
-      let last = null, userTurns = 0, cwd = '', skip = false;
+  for (const file of codexLogs(codexLogDirs(CODEX_HOME))) {
+    const st = fs.statSync(file);
+    if (cutoff && st.mtime.getTime() < cutoff) continue;
+    // The first line names the cwd: a rollout of another project is dropped after one line, never scanned.
+    let meta = null, head = true;
+    let last = null, userTurns = 0, cwd = '', skip = false;
+    try {
       eachLine(file, (line) => {
         if (head) {
           head = false;
@@ -406,17 +394,17 @@ export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } =
         const m = /^\{"timestamp":"([^"]+)"/.exec(line);
         if (m) last = m[1];
       });
-      if (skip) continue;
-      const launch = codexLaunch(meta);
-      out.push({
-        source: 'codex', session: meta.id || path.basename(file, '.jsonl'), file,
-        launchedBy: launch.by, launch: launch.how,
-        title: titles[meta.id] ? scrub(titles[meta.id]) : null, agentName: null, branch: meta.git?.branch || null, cwd,
-        version: meta.cli_version || null, started: meta.timestamp || null, ended: last,
-        bytes: st.size, mtime: st.mtime.toISOString(), userTurns, sidechainTurns: 0, auto: false,
-        archived: file.includes(`${path.sep}archived_sessions${path.sep}`),
-      });
-    }
+    } catch (e) { skipBroken(e); continue; }
+    if (skip) continue;
+    const launch = codexLaunch(meta);
+    out.push({
+      source: 'codex', session: meta.id || logName(file), file,
+      launchedBy: launch.by, launch: launch.how,
+      title: titles[meta.id] ? scrub(titles[meta.id]) : null, agentName: null, branch: meta.git?.branch || null, cwd,
+      version: meta.cli_version || null, started: meta.timestamp || null, ended: last,
+      bytes: logBytes(file), mtime: st.mtime.toISOString(), userTurns, sidechainTurns: 0, auto: false,
+      archived: file.includes(`${path.sep}archived_sessions${path.sep}`),
+    });
   }
   return out;
 }

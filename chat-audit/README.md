@@ -28,7 +28,7 @@ cd claude-code-kit/chat-audit
 ./install.sh --check /path/to/project   # installed vs package version
 ```
 
-Requires `node` (runtime) and `jq` (install only). Works on any OS Claude Code runs on — nothing is
+Requires `node` (runtime; 22.15+ to read Codex logs, which Codex packs with zstd after a week) and `jq` (install only). Works on any OS Claude Code runs on — nothing is
 platform-specific and no path is hardcoded.
 
 Then just ask, in your own words: *"пройдись по последним чатам, где я тебя дёргал по одному и тому же"*, or
@@ -160,6 +160,11 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.14.0** (2026-12-22) — packed Codex logs. Codex turns a rollout into `.jsonl.zst` about a week after its last line;
+  every reader matched `.jsonl` only, so an audit saw the last week of Codex work and said nothing about the rest (163 of
+  1872 sessions of one machine's projects). `codex-log.mjs` is now the one place that lists Codex logs and reads their
+  bytes: packed and unpacked copies are one session, a cut log is reported and skipped, a Node without zstd stops the run
+  with the version it needs. `bytes` of a packed session is its unpacked size.
 - **1.13.0** (2026-12-16) — `deferred.mjs`: every «check later» in one list before recon reads a session — the ledger's
   pending findings plus the places in `deferred.sources` of the config (md sections, dated cards, open infra cases,
   runs.md lenses, effect-watch verdicts), each with due date, check and last decision, flags `overdue` / `no-date` /
