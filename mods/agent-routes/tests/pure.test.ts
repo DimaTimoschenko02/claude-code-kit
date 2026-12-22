@@ -1,7 +1,7 @@
 import { describe, expect, test } from 'claude-code/testing'
 
 import { briefSource, codexFix, hasRoleLine, resolveBriefPath, codexReason, launcherReason, launchesCodexExec, newestOf, parseCatalog } from '../hooks/codex'
-import { countByCheck, decideAgent, parseAgent, parseRoutes, promptSection, shortLine, type AgentDef, type Routes } from '../hooks/routes'
+import { countByCheck, decideAgent, GENERAL_RULES, parseAgent, parseRoutes, promptSection, shortLine, type AgentDef, type Decision, type Routes } from '../hooks/routes'
 
 const KARTS = JSON.stringify({
   routes: [
@@ -91,6 +91,26 @@ const AGENTS: AgentDef[] = [
   { name: 'checker', description: 'Checks a spec.', model: 'sonnet' },
   { name: 'free', description: 'Inherits.', model: null },
 ]
+
+test('every text that names escalate: for Opus names model: "opus" with it, and that pair is what the check lets through', () => {
+  const pair = (text: string) => {
+    expect(text).toContain('`model: "opus"` в вызове')
+    expect(text).toContain('`escalate: <почему>` в description')
+  }
+  for (const rule of GENERAL_RULES.filter(l => l.includes('escalate'))) pair(rule)
+  const call = (over: object) => decideAgent({ subagent_type: 'general-purpose', description: 'review the diff', ...over }, null, AGENTS, () => true)
+  const text = (d: Decision) => (d.kind === 'deny' ? d.reason : d.kind === 'hint' ? d.text : '')
+  // Opus without escalate:, no model at all, and the hint of a call that ran on Sonnet.
+  for (const d of [call({ model: 'opus' }), call({}), call({ model: 'sonnet' })]) pair(text(d))
+  const typed = AGENTS.find(a => a.model === 'sonnet')!
+  const raise = text(call({ subagent_type: typed.name, model: 'opus' }))
+  expect(raise).toContain('оставь `model: "opus"` в вызове и добавь `escalate: <почему>` в description')
+  // The check itself did not move: escalate: alone is refused and named the missing half, the pair runs.
+  const alone = call({ description: 'escalate: review' })
+  expect(alone.kind).toBe('deny')
+  expect(text(alone)).toContain('с `model: "opus"`')
+  expect(call({ description: 'escalate: review', model: 'opus' }).kind).toBe('pass')
+})
 
 test('escalate: is a word in the description, any case; it passes every check', () => {
   const r = routesOf(KARTS)
@@ -209,6 +229,69 @@ test('full access, non-launches and text about codex pass', () => {
     'rg codex | head',
   ]
   for (const command of ok) expect([command, fix(command)]).toEqual([command, null])
+})
+
+test('codex exec that only prints help is not a launch, wherever it stands', () => {
+  const prints = [
+    'codex exec --help',
+    'codex exec -h',
+    'codex exec resume --help 2>&1 | head -30',
+    'cd /tmp && (codex exec resume --help 2>&1 | head -40); codex --version 2>&1',
+    'codex exec help',
+    'codex exec --version',
+    'codex exec -m gpt-6.1-sol --help',
+    "bash -c 'codex exec --help | head'",
+    'x="$(codex exec --help)"',
+  ]
+  for (const c of prints) expect([c, fix(c), launchesCodexExec(c), mfix(c)]).toEqual([c, null, false, null])
+  // The same words as a value, a file name or the prompt's own text leave a real launch.
+  for (const c of ['codex exec "explain what --help prints"', 'codex exec -- --help', 'codex exec "p" > --help', 'codex exec -o --help "p"', 'codex exec --help; codex exec "p"']) {
+    expect([c, launchesCodexExec(c), fix(c) === null]).toEqual([c, true, false])
+  }
+})
+
+test('codex exec inside a quoted string is text, also in a substitution inside double quotes', () => {
+  const text = [
+    "grep -rnE 'exec resume|codex exec' bin",
+    'grep -rn "foo; codex exec -s read-only" bin | head',
+    'n="$(grep -cE "resume|codex exec" run.sh)"',
+    'echo "found: $(grep -E "a && codex exec b" f | wc -l)"',
+    'n="`grep -c \'x; codex exec\' f`"',
+    `bash -c 'grep -E "a|codex exec" f'`,
+    `bash -c "grep -E 'a|codex exec' f"`,
+    `git commit -m "$(cat <<'EOF'\nDon't refuse (x\ncodex exec "p"\nEOF\n)"`,
+    'bash run.sh "codex exec p"',
+    'node -e "run(\'codex exec p\')"',
+    'echo "\\`codex exec\\` needs a flag; \\$(codex exec p)"',
+  ]
+  for (const c of text) expect([c, fix(c), launchesCodexExec(c)]).toEqual([c, null, false])
+})
+
+test('a real launch is caught and fixed in place in a subshell, a substitution and bash -c', () => {
+  const S = '-s danger-full-access'
+  const cases: [string, string][] = [
+    ['true && codex exec "p"', `true && codex exec ${S} "p"`],
+    ['true; codex exec "p"', `true; codex exec ${S} "p"`],
+    ['grep "codex exec" f && codex exec "p"', `grep "codex exec" f && codex exec ${S} "p"`],
+    ['(cd wt && codex exec "p")', `(cd wt && codex exec ${S} "p")`],
+    ['out=$(codex exec "p")', `out=$(codex exec ${S} "p")`],
+    ['out="$(codex exec "fix the drift")"; echo "$out"', `out="$(codex exec ${S} "fix the drift")"; echo "$out"`],
+    ['echo "a `codex exec p` b"', `echo "a \`codex exec ${S} p\` b"`],
+    [`bash -c 'codex exec "p"'`, `bash -c 'codex exec ${S} "p"'`],
+    ['bash -c "codex exec \\"p q\\""', `bash -c "codex exec ${S} \\"p q\\""`],
+    [`cd wt && nohup bash -lc 'cd x && codex exec --full-auto "p"' > log 2>&1 &`, `cd wt && nohup bash -lc 'cd x && codex exec ${S} "p"' > log 2>&1 &`],
+    [`sh -eu -o pipefail -c 'codex exec -s read-only p'`, `sh -eu -o pipefail -c 'codex exec ${S} p'`],
+    // The mode is spliced in from outside the single quotes: the quotes stay paired.
+    [`bash -c 'codex exec -s '"read-only"' p'`, `bash -c 'codex exec ${S}'""' p'`],
+    [`bash -c "codex exec -c \\"sandbox_mode=read-only\\" p"`, `bash -c "codex exec ${S} p"`],
+    [`bash -c "bash -c 'codex exec p'"`, `bash -c "bash -c 'codex exec ${S} p'"`],
+    ['bash -c "x=$(codex exec p)"', `bash -c "x=$(codex exec ${S} p)"`],
+  ]
+  for (const [command, fixed] of cases) {
+    expect([command, fix(command)?.fixed]).toEqual([command, fixed])
+    expect([command, fix(fixed), launchesCodexExec(command)]).toEqual([command, null, true])
+  }
+  expect(mfix(`bash -c 'codex exec ${S} -m "gpt-6.1-sol" p'`)?.fixed).toBe(`bash -c 'codex exec ${S} -m gpt-6.2-sol p'`)
 })
 
 test('every fixed command passes the check itself', () => {

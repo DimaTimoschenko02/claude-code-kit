@@ -47,8 +47,8 @@ const CATCH_ALL = new Set(['general-purpose', 'claude', ''])
 const ESCALATE = /\bescalate:/i
 
 export const GENERAL_RULES = [
-  '- Модель Claude-агента — из его frontmatter, в вызове не пиши; поднять — `escalate: <почему>` в description.',
-  '- Встроенные (`general-purpose`, `Explore`, `Plan`, `claude`) и агенты без `model:` во frontmatter — с `model: "sonnet"` в вызове (лёгкий поиск — `"haiku"`), Opus — с `escalate:`.',
+  '- Модель Claude-агента — из его frontmatter, в вызове не пиши; поднять — `model: "opus"` в вызове и `escalate: <почему>` в description, вместе (до Sonnet — `model: "sonnet"` так же).',
+  '- Встроенные (`general-purpose`, `Explore`, `Plan`, `claude`) и агенты без `model:` во frontmatter — с `model: "sonnet"` в вызове (лёгкий поиск — `"haiku"`); Opus — `model: "opus"` в вызове и `escalate: <почему>` в description, вместе: `escalate:` сам модель не меняет.',
   '- `general-purpose` и `claude` — последний вариант: сначала типизированный агент из списка инструмента Agent, чьё описание подходит под работу.',
   '- Codex — всегда `-s danger-full-access`.',
   '- Бриф `codex exec` — с первой строки `role: <роль>`: роль из `.codex/agents/` или агент проекта под эту работу (`pricehub-coder`, `karts-coder`), реализация спеки без своей роли — `sol-coder`.',
@@ -227,7 +227,7 @@ function catchAllHint(type: string, agents: AgentDef[]): string {
     `${SOURCE}: \`${type || 'general-purpose'}\` запущен; он — последний вариант. Следующая похожая работа — типизированному агенту, если описание подходит:`,
     ...shown.map(a => `- ${a.name} — ${a.description ? shortLine(a.description) : '(без описания)'}`),
     ...(agents.length > shown.length ? [`- …и ещё ${agents.length - shown.length}`] : []),
-    'Модель типизированного — из его frontmatter, `model` в вызове не пиши; встроенный — с `model: "sonnet"`, Opus — с `escalate: <почему>` в description.',
+    'Модель типизированного — из его frontmatter, `model` в вызове не пиши; встроенный — с `model: "sonnet"`, Opus — `model: "opus"` в вызове и `escalate: <почему>` в description.',
   ].join('\n')
 }
 
@@ -242,7 +242,7 @@ function inheritDenial(call: AgentCall, type: string, agents: AgentDef[]): Decis
   const escalated = hasEscalate(call.description)
   const pick = escalated ? '`model: "opus"`' : '`model: "sonnet"` (лёгкий поиск — `"haiku"`)'
   if (own === undefined && isBuiltin(type)) {
-    const opus = escalated ? '' : '; нужен Opus — `model: "opus"` и `escalate: <почему>` в description'
+    const opus = escalated ? '' : '; нужен Opus — `model: "opus"` в вызове и `escalate: <почему>` в description'
     return {
       kind: 'deny',
       check: 'model-inherit',
@@ -293,7 +293,7 @@ function modelDenial(call: AgentCall, type: string, agents: AgentDef[], want: Fa
     return {
       kind: 'deny',
       check: 'model-builtin',
-      reason: `${SOURCE}: \`${type || 'general-purpose'}\` — ${was}. Встроенные идут на Sonnet: повтори тот же вызов с \`model: "sonnet"\`; нужен Opus — с \`escalate: <почему>\` в description.`,
+      reason: `${SOURCE}: \`${type || 'general-purpose'}\` — ${was}. Встроенные идут на Sonnet: повтори тот же вызов с \`model: "sonnet"\`; нужен Opus — \`model: "opus"\` в вызове и \`escalate: <почему>\` в description.`,
     }
   }
   if (want === null || isForeign(type)) return null
@@ -302,7 +302,7 @@ function modelDenial(call: AgentCall, type: string, agents: AgentDef[], want: Fa
   return {
     kind: 'deny',
     check: 'model-typed',
-    reason: `${SOURCE}: \`${type}\` идёт на модели из своего frontmatter \`${own}\`, вызов может её только понизить. Повтори тот же вызов без \`model\`; нужна \`${call.model}\` — с \`escalate: <почему>\` в description.`,
+    reason: `${SOURCE}: \`${type}\` идёт на модели из своего frontmatter \`${own}\`, вызов может её только понизить. Повтори тот же вызов без \`model\`; нужна \`${call.model}\` — оставь \`model: "${call.model}"\` в вызове и добавь \`escalate: <почему>\` в description.`,
   }
 }
 

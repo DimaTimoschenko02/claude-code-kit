@@ -128,10 +128,12 @@ test('one live session follows priority changes for project agents and backgroun
   expect((await agent($, { subagent_type: 'checker', description: 'review the diff' })).deny).toContain('Codex')
   expect((await agent($, { subagent_type: 'checker', description: 'escalate: Chrome is required' })).deny).toBeUndefined()
   set('claude-only')
-  for (const cmd of ['nohup codex exec --help &', 'node bin/codex-run --cd .', 'bash .claude/bin/sol-run.sh task out']) {
+  for (const cmd of ['nohup codex exec "p" &', `bash -c 'codex exec "p"'`, 'node bin/codex-run --cd .', 'bash .claude/bin/sol-run.sh task out']) {
     expect((await bash($, cmd)).deny).toContain('claude-only')
   }
   expect((await bash($, "echo 'bash .claude/bin/sol-run.sh'")).deny).toBeUndefined()
+  // Reading Codex's help spends no subscription.
+  expect((await bash($, 'codex exec --help | head -60')).deny).toBeUndefined()
   expect((await agent($, { subagent_type: 'karts-coder', description: 'implement a spec' })).deny).toBeUndefined()
   set('claude-only', '2000-01-01T00:00:00Z')
   expect(await text()).toContain('приоритет агентов: default')
@@ -413,6 +415,29 @@ test('a codex exec launch without full access is denied with the fixed command; 
   expect((await bash($, 'bash .claude/bin/sol-coder.sh docs/specs/07.md coder out/07')).deny).toBe(undefined)
   expect((await bash($, "cat > job.sh <<'EOF'\ncodex exec --full-auto \"p\"\nEOF")).deny).toBe(undefined)
   expect(w.calls.length).toBe(3)
+})
+
+test('looking up codex exec runs, a launch behind a subshell or bash -c does not; both sides of the week\'s refusals', async ($, on) => {
+  const w = world(on)
+  for (const c of [
+    'cd /tmp && (codex exec resume --help 2>&1 | head -40); codex --version 2>&1',
+    'grep -rn "exec resume\\|\'resume\'" bin; codex exec resume --help 2>/dev/null | head -30',
+    'n="$(grep -cE "resume|codex exec" run.sh)"',
+  ]) expect([c, (await bash($, c)).deny]).toEqual([c, undefined])
+  expect(journal(w)).toEqual([])
+  for (const c of ['true && codex exec "p"', 'ls; codex exec "p"', '(codex exec "p")', 'o="$(codex exec "p")"', `bash -c 'codex exec "p"'`]) {
+    expect((await bash($, c)).deny).toContain('codex exec -s danger-full-access "p"')
+  }
+})
+
+test('a review call: escalate: alone is refused with the pair to send, the pair runs on Opus', async ($, on) => {
+  const w = world(on)
+  const alone = await agent($, { subagent_type: 'general-purpose', description: 'escalate: review' })
+  expect(alone.deny).toContain('`model: "opus"`')
+  expect((await agent($, { subagent_type: 'general-purpose', model: 'opus', description: 'escalate: review' })).deny).toBeUndefined()
+  expect(w.calls.map(c => c.model)).toEqual(['opus'])
+  const rules = (await $.prompt.compose(COMPOSE)).sections.find(s => s.id === 'agent-routes:rules')?.text
+  expect(rules).toContain('Opus — `model: "opus"` в вызове и `escalate: <почему>` в description, вместе')
 })
 
 // ---- Bash: codex exec brief without a role line ----

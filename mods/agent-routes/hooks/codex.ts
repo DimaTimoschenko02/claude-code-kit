@@ -1,15 +1,23 @@
 // Pure: does a Bash command launch `codex exec` without full access or on an outdated model, and the same command fixed.
 // The owner runs Codex with `-s danger-full-access` always, on the newest model of its family in the Codex catalog
 // (the family is the routing rule, the version is not ours to pin); a launch that breaks either is refused with the
-// fixed command. Only a segment whose own command word is `codex` counts: a heredoc body, `echo … > f`, a grep
-// for the string, or a script run by name (`bash .claude/bin/x.sh`) is not a launch.
+// fixed command. Only a segment whose own command word is `codex` counts, also inside `bash -c '…'` and `"$(…)"`: a
+// heredoc body, `echo … > f`, a grep for the string, or a script run by name (`bash .claude/bin/x.sh`) is not a launch,
+// and neither is `codex exec --help`, which starts no run.
 
 /** A command longer than this is judged on its head: a launch sits at the start or right after a heredoc. */
 const MAX_SCAN = 64 * 1024
 const FULL = 'danger-full-access'
 
-/** A word with its unquoted value and its span in the original text. */
-export type Word = { value: string; start: number; end: number }
+/** Levels of `"$(…)"` and `bash -c '…'` read; a deeper one stays text. */
+const MAX_DEPTH = 4
+
+/**
+ * A word with its unquoted value and its span in the original text. Character `k` of `value` was written at
+ * `from[k]…to[k]` (two characters when escaped), so an edit inside `bash -c '…'` lands in the original text.
+ * `subs`: the segments run by `$(…)` or backticks inside the word's double quotes, offsets in the same text.
+ */
+export type Word = { value: string; start: number; end: number; from: number[]; to: number[]; subs: Word[][] }
 
 const WRAPPERS = new Set(['time', 'nice', 'command', 'exec', 'nohup', 'stdbuf'])
 export const ASSIGNMENT = /^[A-Za-z_][A-Za-z0-9_]*=/
@@ -65,18 +73,31 @@ export function newestOf(catalog: readonly string[], family: string): string | n
 /**
  * Splits a command into simple-command segments of words, quote-aware: `;`, `&`, `&&`, `|`, `||`, `(`, `)`, a
  * backtick and a newline end a segment; a heredoc's body is skipped; `# …` is a comment. Offsets index `text`.
+ * A substitution inside double quotes stays in its word as written, its own segments in the word's `subs`.
  */
 export function segments(text: string): Word[][] {
+  return tokenize(text, 0, text.length, 0, false).segs
+}
+
+/** `segments` over `text[begin, stop)`; `nested` stops at the `)` that closes a `$(` opened before `begin`. */
+function tokenize(text: string, begin: number, stop: number, depth: number, nested: boolean): { segs: Word[][]; end: number } {
   const out: Word[][] = []
   let seg: Word[] = []
   let value = ''
+  let from: number[] = []
+  let to: number[] = []
+  let subs: Word[][] = []
+  let parens = 0
   let start = -1
   let quote: '' | "'" | '"' = ''
   const pending: { delim: string; strip: boolean }[] = []
 
   const endWord = (at: number) => {
-    if (start >= 0) seg.push({ value, start, end: at })
+    if (start >= 0) seg.push({ value, start, end: at, from, to, subs })
     value = ''
+    from = []
+    to = []
+    subs = []
     start = -1
   }
   const endSeg = (at: number) => {
@@ -85,21 +106,36 @@ export function segments(text: string): Word[][] {
     seg = []
   }
 
-  let i = 0
-  while (i < text.length) {
+  /** Adds `text[at]` to the word, written from `first` (its backslash, when escaped). */
+  const add = (at: number, first = at) => {
+    value += text[at]!
+    from.push(first)
+    to.push(at + 1)
+  }
+
+  let i = begin
+  while (i < stop) {
     const c = text[i]!
     if (quote === "'") {
       if (c === "'") quote = ''
-      else value += c
+      else add(i)
       i += 1
       continue
     }
     if (quote === '"') {
       if (c === '"') quote = ''
-      else if (c === '\\' && i + 1 < text.length && '"\\$`'.includes(text[i + 1]!)) {
-        value += text[i + 1]
+      else if (c === '\\' && i + 1 < stop && '"\\$`'.includes(text[i + 1]!)) {
+        add(i + 1, i)
         i += 1
-      } else value += c
+      } else if (depth < MAX_DEPTH && ((c === '$' && text[i + 1] === '(') || c === '`')) {
+        // Quotes start over inside a substitution: `"$(grep "a|codex exec" f)"` is one word that runs one grep.
+        const close = c === '`' ? closingBacktick(text, i + 1, stop) : stop
+        const sub = tokenize(text, c === '`' ? i + 1 : i + 2, close, depth + 1, c === '$')
+        subs.push(...sub.segs)
+        const last = Math.min(stop, (c === '`' ? close : sub.end) + 1)
+        while (i < last) add(i++)
+        continue
+      } else add(i)
       i += 1
       continue
     }
@@ -115,12 +151,12 @@ export function segments(text: string): Word[][] {
         continue
       }
       if (start < 0) start = i
-      if (i + 1 < text.length) value += text[i + 1]
+      if (i + 1 < stop) add(i + 1, i)
       i += 2
       continue
     }
     if (c === '#' && start < 0) {
-      while (i < text.length && text[i] !== '\n') i += 1
+      while (i < stop && text[i] !== '\n') i += 1
       continue
     }
     if (c === '<' && text[i + 1] === '<' && text[i + 2] !== '<' && text[i - 1] !== '<') {
@@ -144,10 +180,11 @@ export function segments(text: string): Word[][] {
       // Heredoc bodies opened on this line: data, skipped up to each terminator line.
       while (pending.length > 0) {
         const { delim } = pending.shift()!
-        while (i < text.length) {
-          const nl = text.indexOf('\n', i)
-          const line = text.slice(i, nl < 0 ? text.length : nl)
-          i = nl < 0 ? text.length : nl + 1
+        while (i < stop) {
+          const at = text.indexOf('\n', i)
+          const nl = at < 0 || at >= stop ? -1 : at
+          const line = text.slice(i, nl < 0 ? stop : nl)
+          i = nl < 0 ? stop : nl + 1
           if (line.trim() === delim) break
         }
       }
@@ -155,14 +192,20 @@ export function segments(text: string): Word[][] {
     }
     if (c === '$' && text[i + 1] === '(') {
       endSeg(i)
+      parens += 1
       i += 2
       continue
     }
     if (c === '&' && (text[i - 1] === '>' || text[i - 1] === '<' || text[i + 1] === '>')) {
       if (start < 0) start = i
-      value += c
+      add(i)
       i += 1
       continue
+    }
+    if (c === '(') parens += 1
+    if (c === ')') {
+      if (nested && parens === 0) break
+      parens = Math.max(0, parens - 1)
     }
     if (c === ';' || c === '&' || c === '|' || c === '(' || c === ')' || c === '`') {
       endSeg(i)
@@ -175,11 +218,18 @@ export function segments(text: string): Word[][] {
       continue
     }
     if (start < 0) start = i
-    value += c
+    add(i)
     i += 1
   }
-  endSeg(text.length)
-  return out
+  endSeg(i)
+  return { segs: out, end: i }
+}
+
+/** The next unescaped backtick in `text[at, stop)`, `stop` when there is none. */
+function closingBacktick(text: string, at: number, stop: number): number {
+  let i = at
+  while (i < stop && text[i] !== '`') i += text[i] === '\\' ? 2 : 1
+  return Math.min(i, stop)
 }
 
 /** The command's own name: basename, lower-cased, Windows suffix off (`C:/bin/codex.cmd` → `codex`). */
@@ -207,9 +257,102 @@ export function headIndex(words: Word[]): number {
   return i
 }
 
-type Edit = { start: number; end: number; text: string }
+const SHELLS = new Set(['bash', 'sh', 'zsh', 'dash', 'ksh'])
 
-/** The segment's `codex exec`: its arguments and where `exec` sits in them; null when the segment launches no exec. */
+/** The word a shell runs as a script (`bash -lc '…'`, `sh -eu -o pipefail -c "…"`); null for a script file or no shell. */
+function shellScript(words: Word[]): Word | null {
+  const h = headIndex(words)
+  if (h >= words.length || !SHELLS.has(commandName(words[h]!.value))) return null
+  let isScript = false
+  for (let i = h + 1; i < words.length; i += 1) {
+    const v = words[i]!.value
+    if (v === '--') return isScript ? (words[i + 1] ?? null) : null
+    if (!/^[-+]./.test(v)) return isScript ? words[i]! : null
+    if (v.startsWith('--')) {
+      if (v === '--rcfile' || v === '--init-file') i += 1
+      continue
+    }
+    if (v.startsWith('-') && v.includes('c')) isScript = true
+    // `-o pipefail`, also clustered: `-euo pipefail`
+    if (/[oO]$/.test(v)) i += 1
+  }
+  return null
+}
+
+type Edit = { start: number; end: number; text: string }
+/** Where each character of a nested script was written in the whole command. */
+type Source = { from: number[]; to: number[] }
+/** One simple command the shell runs: its words, the text they index, and that text's place in the whole command. */
+type Run = { words: Word[]; text: string; source: Source | null }
+
+/** Every simple command the text runs: its own segments, those in `"$(…)"` and those in a `bash -c '…'` script. */
+function runs(text: string): Run[] {
+  const out: Run[] = []
+  // `bash -c "x=$(codex exec p)"` shows the same command twice: as the word's substitution and in the script.
+  const seen = new Set<number>()
+  const visit = (segs: Word[][], within: string, source: Source | null, depth: number) => {
+    for (const words of segs) {
+      const at = source ? source.from[words[0]!.start]! : words[0]!.start
+      if (!seen.has(at)) {
+        seen.add(at)
+        out.push({ words, text: within, source })
+      }
+      for (const w of words) if (w.subs.length > 0) visit(w.subs, within, source, depth)
+      const script = depth < MAX_DEPTH ? shellScript(words) : null
+      if (!script || !script.value.includes('codex')) continue
+      const inner = source
+        ? { from: script.from.map(k => source.from[k]!), to: script.to.map(k => source.to[k - 1]!) }
+        : { from: script.from, to: script.to }
+      visit(segments(script.value), script.value, inner, depth + 1)
+    }
+  }
+  visit(segments(text), text, null, 0)
+  return out
+}
+
+/** An edit of a nested script as edits of the whole command: one per piece written without a quote in between. */
+function toSource(edit: Edit, source: Source | null): Edit[] {
+  if (!source) return [edit]
+  const { from, to } = source
+  if (edit.start === edit.end) {
+    const at = to[edit.start - 1]!
+    return [{ start: at, end: at, text: edit.text }]
+  }
+  const out: Edit[] = []
+  let first = edit.start
+  for (let k = edit.start + 1; k <= edit.end; k += 1) {
+    if (k < edit.end && from[k] === to[k - 1]) continue
+    out.push({ start: from[first]!, end: to[k - 1]!, text: first === edit.start ? edit.text : '' })
+    first = k
+  }
+  return out
+}
+
+/** Flags that make Codex print and exit. */
+const PRINT_FLAGS = new Set(['-h', '--help', '-V', '--version'])
+/** A redirect whose target is the next word (`> file`). */
+const REDIRECT = /^\d*(?:>>?|<|<<<|<>|&>>?)$/
+
+/** `codex exec --help`, `codex exec resume -h`, `codex exec help`: text on the screen, no run. */
+function onlyPrints(args: Word[], execAt: number): boolean {
+  let positional = false
+  for (let i = 0; i < args.length; i += 1) {
+    const v = args[i]!.value
+    if (v === '--') return false
+    if (PRINT_FLAGS.has(v)) return true
+    if (VALUE_FLAGS.has(v) || REDIRECT.test(v)) i += 1
+    else if (i > execAt && !v.startsWith('-') && !positional) {
+      if (v === 'help') return true
+      positional = true
+    }
+  }
+  return false
+}
+
+/**
+ * The segment's `codex exec`: its arguments and where `exec` sits in them; null when the segment starts no run
+ * (another command, another subcommand, `--help`).
+ */
 function execOf(words: Word[]): { args: Word[]; execAt: number } | null {
   const h = headIndex(words)
   if (h >= words.length || commandName(words[h]!.value) !== 'codex') return null
@@ -220,7 +363,7 @@ function execOf(words: Word[]): { args: Word[]; execAt: number } | null {
       if (VALUE_FLAGS.has(v)) i += 1
       continue
     }
-    return v === 'exec' || v === 'e' ? { args, execAt: i } : null
+    return (v === 'exec' || v === 'e') && !onlyPrints(args, i) ? { args, execAt: i } : null
   }
   return null
 }
@@ -341,12 +484,12 @@ export function codexFix(command: string, catalog: readonly string[] | null = nu
   const problems: string[] = []
   const models: string[] = []
   const edits: Edit[] = []
-  for (const words of segments(text)) {
-    const r = judgeSegment(text, words, catalog)
+  for (const run of runs(text)) {
+    const r = judgeSegment(run.text, run.words, catalog)
     if (!r) continue
     if (r.problem) problems.push(r.problem)
     models.push(...r.models)
-    edits.push(...r.edits)
+    edits.push(...r.edits.flatMap(e => toSource(e, run.source)))
   }
   if (problems.length === 0 && models.length === 0) return null
   let fixed = command
@@ -356,11 +499,11 @@ export function codexFix(command: string, catalog: readonly string[] | null = nu
   return { problems, models, fixed }
 }
 
-/** Does any segment of the command launch `codex exec` (a `grep 'codex exec'` or `codex --version` does not). */
+/** Does the command start a `codex exec` run (a `grep 'codex exec'`, `codex exec --help` or `codex --version` does not). */
 export function launchesCodexExec(command: string): boolean {
   if (!command.includes('codex')) return false
   const text = command.length > MAX_SCAN ? command.slice(0, MAX_SCAN) : command
-  return segments(text).some(words => execOf(words) !== null)
+  return runs(text).some(run => execOf(run.words) !== null)
 }
 
 /** A `role: <name>` line as the nightly reader takes it, at a line's start or right after an inline brief's quote. */
