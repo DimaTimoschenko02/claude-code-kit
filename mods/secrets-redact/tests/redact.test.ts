@@ -2,7 +2,7 @@ import type { On, SessionAppendResult, ToolCallResult } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
 import { ACCESS_MD, CLEAN, ENV_EXAMPLE, ENV_FILE, FAKE, LEAKS, PROC_ENV, ZSHENV } from './fixtures'
-import { EMPTY_INDEX, buildIndex, hasPlaceholder, isKnownCandidate, parseMarkdownSecrets, placeholder, redactText } from '../hooks/redact'
+import { EMPTY_INDEX, buildIndex, hasPlaceholder, isKnownCandidate, parseMarkdownSecrets, placeholder, redactText, secretsFromPairs } from '../hooks/redact'
 
 const HOME = '/home/fake'
 const PROJ = '/work/proj'
@@ -791,6 +791,37 @@ describe('review round 2', () => {
     const r = await $.tool.call({ tool: 'Write', file_path: `${PROJ}/cfg.json`, content: out } as never)
     expect(String((r as { deny?: string }).deny ?? '')).toContain('placeholder')
     expect(w.ran).not.toContain('Write')
+  })
+
+  test('PASS: before several words is a verdict and stays; a value under PASS is hidden as before', () => {
+    const verdicts = [
+      'PASS: the diff matches the spec', '- 2 круга, без PASS: замечания закрыты, долг записан', 'PASS: PH-370 готово, 124/124 зелёные',
+      'PASS: missing runner refuses one-off mode', '- что было: Вернул PASS: блокеров нет, отметил долг PH-341', 'VERDICT: PASS',
+    ]
+    for (const v of verdicts) expect(redactText(v, EMPTY_INDEX)).toBe(v)
+    // built from parts, so the mod never hides this file's own text
+    const digits = 'hunt' + 'er22'
+    const signs = 'qw!' + 'zx#k'
+    const mixed = 'Zk' + '7pQm2x'
+    const word = 'corr' + 'ecthorse'
+    const cases = [
+      [`PASS: ${digits}`, digits], [`PASS: ${signs}`, signs], [`PASS: ${word}`, word], [`PASS: ${digits} # stand`, digits],
+      [`PASS: ${digits} for the stand`, digits], [`PASS: is ${mixed} now`, mixed], [`PASS=${digits}`, digits],
+      [`PASS="two ${word}"`, word], [`DB_PASS: two ${word}`, word], [`password: ${digits}`, digits],
+    ]
+    for (const [text, value] of cases) expect([text, redactText(text!, EMPTY_INDEX).includes(value!)]).toEqual([text, false])
+  })
+
+  test('a database URL gives its password and query values, not the name of its database', () => {
+    const name = 'acme_wt_' + 'ph_398_dev'
+    const pw = 'f4ke' + '-Pw-91x'
+    const q = 'q7Rt' + '2mKx9LpZ4vBn8w'
+    const values = (url: string) => secretsFromPairs([['DATABASE_URL', url]]).map(s => s.value)
+    expect(values(`postgres://acme@127.0.0.1:5435/${name}`)).toEqual([])
+    expect(values(`postgres://acme:${pw}@127.0.0.1:5435/${name}?sslmode=disable&k=${q}`)).toEqual([pw, q])
+    expect(values(`mongodb+srv://acme:${pw}@h/${name}`)).toEqual([pw])
+    // any other URL keeps its random segments: a webhook's path is its secret
+    expect(values(`https://hooks.example.com/a/${q}`)).toEqual([q])
   })
 
   test('N6: a short known value is hidden as a word, not inside another word or a path', () => {
