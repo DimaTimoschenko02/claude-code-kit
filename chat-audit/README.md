@@ -113,7 +113,8 @@ the previous output with exact counts (thinking stays in context), everything el
 reports that weighted cost by class: tool results per tool, Bash per command, Read per directory, hook output
 per hook, startup overhead, post-compaction residue. Also: spend by project, origin (main / subagent type),
 model and context-size bucket, cache rebuilds by cause (idle past TTL vs. a changed prefix), and the costliest
-sessions. Dollars are API list prices — a weight, not a bill, on a subscription. It prints only class names,
+sessions. Dollars are API list prices (`lib/model-prices.json`, a row per model version) — a weight, not a bill, on a
+subscription. It prints only class names,
 command names and session titles, never transcript text.
 
 `discover` finds things rather than assuming them: `CLAUDE_CONFIG_DIR` and sibling configs (dual-account
@@ -160,6 +161,10 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.15.0** (2026-12-22) — prices by model version. `tokens.mjs` priced every Opus at 5/25 and took an unknown model for
+  Opus; Opus 5.5 costs 4/20 with cache reads at 0.20, so a week came out 1.7× too dear. `model-prices.json` is the one
+  table (checked against the public page, date inside), `model-prices.mjs` prices a call by it: both cache writes apart,
+  Haiku 5.5 by prompt length. A model without a price is counted in tokens and named, never priced as a relative.
 - **1.14.0** (2026-12-22) — packed Codex logs. Codex turns a rollout into `.jsonl.zst` about a week after its last line;
   every reader matched `.jsonl` only, so an audit saw the last week of Codex work and said nothing about the rest (163 of
   1872 sessions of one machine's projects). `codex-log.mjs` is now the one place that lists Codex logs and reads their

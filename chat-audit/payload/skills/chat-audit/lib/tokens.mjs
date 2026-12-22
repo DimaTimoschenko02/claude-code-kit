@@ -16,13 +16,15 @@
 //   node tokens.mjs [--project <dir>] [--all] [--dirs <transcript-dir>,...]
 //                   [--since YYYY-MM-DD] [--until YYYY-MM-DD] [--top N] [--json out.json]
 //
-// Dollars are API list prices, a weight rather than a bill on a subscription.
+// Dollars are API list prices (model-prices.json), a weight rather than a bill on a subscription. Calls of a model
+// without a price are counted in tokens, left out of the dollars and named in the header.
 // Char-to-token split is proportional within one call's growth, so small classes are rough.
 
 import fs from 'node:fs';
 import path from 'node:path';
 import readline from 'node:readline';
 import { scrub } from './scrub.mjs';
+import { callCost, ratesFor } from './model-prices.mjs';
 
 const args = Object.fromEntries(
   process.argv.slice(2).reduce((acc, a, i, arr) => {
@@ -41,18 +43,7 @@ const SINCE = args.since ? Date.parse(args.since) : Date.now() - 30 * 86400e3;
 const UNTIL = args.until ? Date.parse(args.until) + 86400e3 : Infinity;
 const TOP = Number(args.top || 15);
 
-// $/MTok. Cache read 0.1x input, 1h write 2x, 5m write 1.25x (Fable 5.1 read is 0.25 flat).
-const PRICES = {
-  opus: { in: 5, out: 25 },
-  sonnet: { in: 2, out: 10 },
-  fable: { in: 10, out: 50, cr: 0.25 },
-  haiku: { in: 1, out: 5 },
-};
-function price(model) {
-  const k = Object.keys(PRICES).find((p) => model?.includes(p)) || 'opus';
-  const p = PRICES[k];
-  return { in: p.in, out: p.out, cr: p.cr ?? p.in * 0.1, cw1h: p.in * 2, cw5m: p.in * 1.25 };
-}
+const FREE = { in: 0, out: 0, cr: 0, cw1h: 0, cw5m: 0 }; // a call without a price weighs nothing in dollars
 
 function listFiles() {
   const out = [];
@@ -119,7 +110,7 @@ function readKey(fp, cwd) {
 
 // Aggregates
 const agg = {
-  calls: 0, cost: 0, in: 0, out: 0, cr: 0, cw: 0, thinking: 0,
+  calls: 0, cost: 0, crCost: 0, unpriced: {}, in: 0, out: 0, cr: 0, cw: 0, thinking: 0,
   cwRebuild: 0, cwRebuildCalls: 0, cwRebuildCost: 0,
   byOrigin: {}, byProject: {}, byModel: {}, byCat: {}, byBash: {}, byRead: {}, byHook: {}, byBucket: {},
   sessions: [], baselines: [], agentBaselines: {},
@@ -166,7 +157,7 @@ async function processFile({ p, size }) {
       const reads = segCalls - c.atCall;
       if (reads <= 0) continue;
       const t = c.tokens * reads;
-      const cost = (t * (segment.crPrice || 0.5)) / 1e6;
+      const cost = (t * (segment.crPrice ?? 0)) / 1e6;
       bump(agg.byCat, c.cat, (o) => { o.cr += t; o.cost += cost; o.tokens += c.tokens; o.n++; });
       if (c.cat === 'tool:Bash') bump(agg.byBash, c.sub, (o) => { o.cr += t; o.cost += cost; o.tokens += c.tokens; o.n++; });
       if (c.cat === 'tool:Read') bump(agg.byRead, c.sub, (o) => { o.cr += t; o.cost += cost; o.tokens += c.tokens; o.n++; });
@@ -210,18 +201,17 @@ async function processFile({ p, size }) {
         const u = m.usage;
         const cr = u.cache_read_input_tokens || 0;
         const cw = u.cache_creation_input_tokens || 0;
-        const cw1h = u.cache_creation?.ephemeral_1h_input_tokens ?? cw;
-        const cw5m = u.cache_creation?.ephemeral_5m_input_tokens ?? 0;
         const inp = u.input_tokens || 0;
         const out = u.output_tokens || 0;
         const th = u.output_tokens_details?.thinking_tokens || 0;
-        const pr = price(m.model);
-        const cost = (inp * pr.in + out * pr.out + cr * pr.cr + cw1h * pr.cw1h + cw5m * pr.cw5m) / 1e6;
+        const pr = ratesFor(m.model, u) ?? FREE;
+        const cost = callCost(m.model, u) ?? 0;
+        if (pr === FREE) bump(agg.unpriced, m.model || '?', (o) => { o.calls++; o.tokens += inp + out + cr + cw; });
         const ctx = inp + cr + cw;
         model = m.model;
         segment.crPrice = pr.cr;
 
-        agg.calls++; agg.cost += cost; agg.in += inp; agg.out += out; agg.cr += cr; agg.cw += cw;
+        agg.calls++; agg.cost += cost; agg.crCost += (cr * pr.cr) / 1e6; agg.in += inp; agg.out += out; agg.cr += cr; agg.cw += cw;
         agg.thinking += th;
         const origin = isSub ? `sub:${agentType}` : 'main';
         bump(agg.byOrigin, origin, (o) => { o.calls++; o.cr += cr; o.cw += cw; o.out += out; o.cost += cost; });
@@ -359,9 +349,9 @@ const table = (title, obj, cols, sortBy = 'cost', limit = TOP) => {
   for (const [k, v] of rows) console.log('  ' + k.padEnd(44) + cols.map((c) => c(v)).join('  '));
 };
 
-const pr = price('opus');
 console.log(`# Tokens ${args.since || ''}..${args.until || 'now'}  (${files.length} transcripts, ${totalMb.toFixed(0)} MB)`);
-console.log(`calls ${agg.calls}  cost≈${$(agg.cost)}  cacheRead ${M(agg.cr)} (${$(agg.cr * pr.cr / 1e6)} opus-eq)  cacheWrite ${M(agg.cw)}  out ${M(agg.out)} (thinking ${M(agg.thinking)})  in ${M(agg.in)}`);
+console.log(`calls ${agg.calls}  cost≈${$(agg.cost)}  cacheRead ${M(agg.cr)} (${$(agg.crCost)})  cacheWrite ${M(agg.cw)}  out ${M(agg.out)} (thinking ${M(agg.thinking)})  in ${M(agg.in)}`);
+for (const [model, v] of Object.entries(agg.unpriced)) console.log(`NO PRICE for ${model}: ${v.calls} calls, ${M(v.tokens)} tokens are not in the dollars; add it to model-prices.json`);
 console.log(`cache rebuilds: ${agg.cwRebuildCalls} calls, ${M(agg.cwRebuild)} tokens, ≈${$(agg.cwRebuildCost)}`);
 for (const k of Object.keys(agg).filter((k) => k.startsWith('rebuild:'))) {
   console.log(`  ${k.padEnd(40)} calls ${agg[k].calls}  cw ${M(agg[k].cw)}  ≈${$(agg[k].cost)}`);

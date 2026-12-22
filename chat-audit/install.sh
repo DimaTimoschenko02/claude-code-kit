@@ -93,7 +93,7 @@ else
   mkdir -p "$SKILL_DST/modes" "$SKILL_DST/lib"
   cp "$SKILL_SRC/SKILL.md"   "$SKILL_DST/SKILL.md"
   cp "$SKILL_SRC/modes/"*.md "$SKILL_DST/modes/"
-  cp "$SKILL_SRC/lib/"*.mjs  "$SKILL_DST/lib/"
+  cp "$SKILL_SRC/lib/"*.mjs  "$SKILL_SRC/lib/"*.json "$SKILL_DST/lib/"
 fi
 cp "$PKG_DIR/payload/hooks/chat-audit-nudge.sh"    "$CLAUDE_DIR/hooks/"
 chmod +x "$CLAUDE_DIR/hooks/chat-audit-nudge.sh"
