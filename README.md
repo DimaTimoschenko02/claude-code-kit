@@ -113,7 +113,8 @@ These are building blocks, not a framework — copy what you want.
 
 - **Skills** → copy the folder into `.claude/skills/<name>/` (project) or `~/.claude/skills/<name>/`
   (global). For `research`, also copy `skills/research/research.js` to `.claude/workflows/research.js`
-  so `Workflow({name:"research"})` resolves.
+  so `Workflow({name:"research"})` resolves. Your own domain presets and the place for saved
+  conclusions go into a `local.md` next to its `SKILL.md`, so an update of the skill never touches them.
 - **Hooks** → copy the `.sh` into `~/.claude/hooks/` (or project `.claude/hooks/`) and wire each
   under the matching event in `settings.json` (`PreToolUse` for the two guards, `SessionStart`
   with matcher `compact` for memory-checkpoint). Make them executable (`chmod +x`).

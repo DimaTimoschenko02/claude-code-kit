@@ -9,6 +9,10 @@ Thin orchestrator over the `research` workflow (`.claude/workflows/research.js`)
 
 Built because the bundled `/deep-research` ran ~97 agent calls **all on Opus** — fine for a thesis, absurd for "what mouse to buy".
 
+## Local additions
+
+If `local.md` lies next to this file, read it before Step 1: it names the domain presets of this workspace, where conclusions are saved and what is switched off here, and it wins over this file. Workspace specifics go there; this file is the same in every place the skill is installed. Without `local.md` there are no presets, and a report is saved only when the user asks.
+
 ## Step 1 — Triage: lookup or research?
 
 **Trivial fact lookup** (one current value, a definition, a quick "когда вышло X", "курс гривны", "version of Y") → do ONE `WebSearch` (or `WebFetch`) directly and answer. Do **not** launch the workflow. The workflow is for multi-source synthesis, not single facts.
@@ -19,19 +23,13 @@ Built because the bundled `/deep-research` ran ~97 agent calls **all on Opus** �
 
 If the question is underspecified for a useful report (e.g. "what laptop", "best framework"), ask 2-3 clarifying questions first (budget / use-case / region / constraints) via `AskUserQuestion`, then weave the answers into the question string. Don't research a vague question — you'll get vague mush.
 
-## Domain presets — optional (check after Step 2, before picking the mode)
+## Domain presets (check after Step 2, before picking the mode)
 
-Some topics need domain knowledge: where to search, what counts as quality, how to phrase the query, what to extract. Keep that out of the skill logic — express it as **preset files** registered in a small table (registry-of-presets, not `if`-soup). This kit ships none by default; add your own.
-
-**Preset registry (example shape — empty by default):**
-
-| Domain | Triggers (topic is about…) | Preset file |
-|---|---|---|
-| `medical` *(example)* | health, symptoms, labs, supplements, dosages, diet-as-intervention, substance safety | `presets/medical.md` |
+Some topics need domain knowledge: where to search, what counts as quality, how to phrase the query, what to extract. It lives in **preset files** registered in `local.md` as rows `| domain | triggers | preset file |` (registry-of-presets, not `if`-soup).
 
 **How to apply:** topic matches a domain's triggers → read its preset file and overlay it on the remaining steps — source-tiers → `preferDomains`/`avoidDomains`; evidence-hierarchy + extraction-addendum → extraction instructions; verify-floor → `verify` (a preset may raise verify ABOVE the mode preset — e.g. medical: `critic` minimum); query phrasing (PICO) → into `question`. No domain match → normal flow unchanged.
 
-**Add a domain:** one row in the table above + a `presets/<domain>.md` file. No change to the skill logic.
+**Add a domain:** one row in `local.md` + the preset file. No change to the skill logic.
 
 ## Step 3 — Pick the mode
 
@@ -107,13 +105,13 @@ Engine already skips listing/category/search/tag URLs automatically (they yield 
 
 ## Step 5 — Deliver
 
-On completion, present a condensed report: executive summary, key findings with confidence + sources, caveats, open questions. Surface `stats` (sources, claims, calls) briefly so cost is visible.
+**Save, then tell.** When `local.md` names a place for conclusions, write them there first, without asking: the findings with their sources, not the raw report or the chat. Otherwise save only on request, wherever the user keeps notes.
 
-**Saving the report:** do NOT auto-save. Persist only when the user asks. When they do, write it wherever they keep notes — as a proper document, not a raw dump.
+In chat, give every conclusion with its confidence and sources, the caveats and the open questions, condensed. When a note was saved, a point it covers in more depth carries a pointer to that section. Surface `stats` (sources, claims, calls) briefly so cost is visible.
 
 ## Notes
 
-- This skill is meant to replace the bundled `/deep-research` (which runs a fixed all-Opus fan-out). If you have that skill enabled and want this one to win, disable it via `skillOverrides` in `.claude/settings.json`.
+- This skill replaces the bundled `/deep-research` (a fixed all-Opus fan-out). To make this one win, disable that one via `skillOverrides` in `.claude/settings.json`.
 - `verify` semantics: `none` = trust extraction quotes (grounding); `critic` = one skeptical pass rewrites the draft, dropping ungrounded findings; `adversarial` = N skeptics per claim, majority-refute kills it (expensive — deep only).
 - **Fetch architecture is the token lever (measured −45% total / −68% per-source vs the naive per-source design):**
   1. *Extraction-in-WebFetch* — the extraction instructions ride **inside** each `WebFetch` `prompt`, so WebFetch's small model processes the page in place and returns only compact claims. Full pages never enter the fetch-agent's context (that was the dominant ~200k/fetch cost).
