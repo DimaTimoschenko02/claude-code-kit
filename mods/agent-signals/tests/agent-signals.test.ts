@@ -1,7 +1,7 @@
 import type { ModelCompleteInput, ModelCompleteResult, On, SessionMessage, ToolUseSummary } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
-import { MAX_ATTEMPTS, checkLinesOf, checkSummary, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
+import { MAX_ATTEMPTS, checkLinesOf, checkSummary, entryTaskId, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
 
 const HOME = '/home/fake'
 const PROJECTS = `${HOME}/proj`
@@ -619,6 +619,29 @@ describe('record v2: what code puts in the entry', () => {
     expect(taskIdOf('ревью рендера', 'Карточка KART-130, файл в UTF-8, хеш SHA-256')).toBe('KART-130')
     expect(taskIdOf('UTF-8 и ISO-8601', 'ничего')).toBe('—')
     expect(taskIdOf('', '')).toBe('—')
+  })
+
+  test('the entry\'s own «задача» line names its task; the call\'s id stays when the line confirms it or names none', () => {
+    expect(entryTaskId('Ревью диффа KART-370', 'KART-340')).toBe('KART-370')
+    expect(entryTaskId('Слить KART-299 и KART-300', 'KART-300')).toBe('KART-300')
+    expect(entryTaskId('Повторный круг ревью, файл в UTF-8', 'KART-340')).toBe('KART-340')
+    expect(entryTaskId('Ревью диффа KART-370', '—')).toBe('KART-370')
+    expect(entryTaskId('Повторный круг', '—')).toBe('—')
+  })
+
+  test('a neighbour\'s card first in the brief does not head the entry', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = req => answered(`=== ${keysOf(req.prompt)[0]}\nтип: ревьюер\nзадача: Ревью диффа KART-370\nвердикт агента: PASS\nреакция: принял\nкачество: полезно\nчто было: Ревью прошло.`)
+    await start($)
+    w.messages.push(
+      owner('ревью'),
+      said('Зову.', agentCall('toolu_n', 'karts-reviewer', { text: 'PASS', agentId: 'n1', description: 'Ревью диффа', prompt: 'Долг соседа KART-340 не трогай. Ревью KART-370.' })),
+      said('Ок.'),
+    )
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    expect(journal(w, 'karts-reviewer')).toContain('· сессия abcd1234 · KART-370\n')
   })
 
   test('the heading carries the year and the task id; a definition outside git says so', { options: OPTIONS }, async ($, on) => {
