@@ -11,6 +11,7 @@ import shutil
 import subprocess
 import tempfile
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 
 HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "payload", "hooks")
 # SKILL_GATE_IMPL=node runs the same cases against the node port (skill-gate-guard.mjs).
@@ -178,6 +179,119 @@ class Gate(unittest.TestCase):
 
     def test_subagent_without_its_transcript_fails_open(self):
         self.assertEqual(self.run_gate([compact("2026-10-11T12:00:00.000Z")], [], agent_id="a-1", agent_file=False), 0)
+
+
+@unittest.skipUnless(shutil.which("node"), "the advance hint is the node engine's")
+class AdvanceHint(unittest.TestCase):
+    """The first Bash command that opens a path of a zone names its skill; the refusal of a write stays."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = tmp.name
+        for d in ("state", "agents"):
+            os.makedirs(os.path.join(self.root, ".claude", d))
+        self.write(".claude/skill-gate.config.json", json.dumps({"gates": [
+            {"path_prefix": "brain/", "skill": "vault-write"}, {"path_prefix": "rules/", "skill": "rules-write"},
+            {"path_prefix": "cards/", "skill": "card-write", "except_agents": ["helper"]}]}))
+        self.write(".claude/state/skill-invocations.jsonl", "")
+        self.transcript = os.path.join(self.root, SID + ".jsonl")
+        self.write(SID + ".jsonl", entry("2026-10-11T10:00:00.000Z", type="user") + "\n")
+
+    def write(self, rel, text, mode="w"):
+        path = os.path.join(self.root, rel)
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        with open(path, mode) as f:
+            f.write(text)
+
+    def load(self, skill, ts, **kw):
+        self.write(".claude/state/skill-invocations.jsonl",
+                   json.dumps({"skill": skill, "ts": ts, "session_id": SID, **kw}) + "\n", "a")
+
+    def call(self, command=None, tool="Bash", tool_input=None, **kw):
+        payload = {"tool_name": tool, "tool_input": tool_input or {"command": command},
+                   "transcript_path": self.transcript, "cwd": self.root, "session_id": SID, **kw}
+        env = {k: v for k, v in os.environ.items() if k not in ("CLAUDE_PROJECT_DIR", "SKILL_GATE_LOG", "CODEX_COMPAT")}
+        env["HOME"] = self.root
+        run = subprocess.run(["node", os.path.join(HOOKS, "skill-gate-guard.mjs")], env=env, capture_output=True,
+                             input=json.dumps(payload).encode("utf-8"))
+        self.assertEqual(run.stderr == b"", run.returncode == 0, run.stderr)
+        out = run.stdout.decode("utf-8")
+        return run.returncode, json.loads(out)["hookSpecificOutput"]["additionalContext"] if out else ""
+
+    def agent(self, atype, definition=None):
+        if definition:
+            self.write(f".claude/agents/{atype}.md", f"---\nname: {atype}\n{definition}\n---\nbody\n")
+        self.write(f"{SID}/subagents/agent-a1.jsonl", entry("2026-10-11T10:30:00.000Z", type="user") + "\n")
+        return {"agent_id": "a1", "agent_type": atype}
+
+    def test_first_read_names_the_skill_once(self):
+        code, hint = self.call("cat brain/a.md | head -20")
+        self.assertEqual(code, 0)
+        self.assertIn('skill: "vault-write"', hint)
+        self.assertEqual(self.call("grep -n x brain/b.md"), (0, ""))
+
+    def test_the_zone_folder_itself_opens_the_zone(self):
+        self.assertIn("vault-write", self.call("ls brain")[1])
+
+    def test_a_command_over_two_zones_names_both_and_each_once(self):
+        hint = self.call("cat brain/a.md rules/b.md")[1]
+        self.assertIn("vault-write", hint)
+        self.assertIn("rules-write", hint)
+        self.assertEqual(self.call("cat rules/b.md"), (0, ""))
+
+    def test_a_write_is_refused_before_and_after_the_hint(self):
+        self.assertEqual(self.call("sed -i s/a/b/ brain/a.md")[0], 2)
+        self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+        self.assertEqual(self.call("cat brain/a.md && echo x >> brain/a.md")[0], 2)
+        self.assertEqual(self.call(tool="Write", tool_input={"file_path": os.path.join(self.root, "brain/new.md")})[0], 2)
+
+    def test_mentions_are_silent(self):
+        for command in ("git commit -m 'move brain/a.md'", "grep -rn 'brain/a.md' src", "echo brain/a.md",
+                        "node run.mjs <<'EOF'\ncat brain/a.md\nEOF", "cat src/a.md", "ls brainstorm"):
+            self.assertEqual(self.call(command), (0, ""), command)
+        self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+
+    def test_loaded_skill_is_not_named(self):
+        self.load("vault-write", "2026-10-11T10:05:00.000Z")
+        self.assertEqual(self.call("cat brain/a.md"), (0, ""))
+
+    def test_after_a_compaction_it_is_named_again_once(self):
+        self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+        for ts in ("2026-10-11T12:00:00.000Z", "2026-10-11T14:00:00.000Z"):
+            self.write(SID + ".jsonl", compact(ts) + "\n" + entry(ts, type="user") + "\n", "a")
+            self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+            self.assertEqual(self.call("cat brain/a.md"), (0, ""))
+
+    def test_loaded_at_first_and_lost_in_a_compaction(self):
+        self.load("vault-write", "2026-10-11T10:05:00.000Z")
+        self.assertEqual(self.call("cat brain/a.md"), (0, ""))
+        self.write(SID + ".jsonl", compact("2026-10-11T12:00:00.000Z") + "\n", "a")
+        self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+
+    def test_named_by_the_projects_own_read_notice(self):
+        self.write(f".claude/state/skill-gate-hint/{SID}.json", '["main:vault-write"]')
+        self.assertEqual(self.call("cat brain/a.md"), (0, ""))
+        self.assertIn("rules-write", self.call("cat rules/a.md")[1])
+
+    def test_a_subagent_that_can_write_is_told_apart_from_the_session(self):
+        self.assertIn("vault-write", self.call("cat brain/a.md")[1])
+        fixer = self.agent("fixer", "tools: Read, Edit, Bash")
+        self.assertIn("vault-write", self.call("cat brain/a.md", **fixer)[1])
+        self.assertEqual(self.call("cat brain/a.md", **fixer), (0, ""))
+
+    def test_subagents_that_only_read_hear_nothing(self):
+        for atype, definition in (("Explore", None), ("reader", "tools: Read, Bash"), ("lister", "tools:\n  - Read\n  - Bash"),
+                                  ("banned", "disallowedTools: Edit, Write, NotebookEdit")):
+            self.assertEqual(self.call("cat brain/a.md", **self.agent(atype, definition)), (0, ""), atype)
+
+    def test_an_agent_the_gate_exempts_hears_nothing(self):
+        self.assertEqual(self.call("cat cards/a.md", **self.agent("helper", "tools: Edit")), (0, ""))
+
+    def test_parallel_calls_of_one_batch_speak_once(self):
+        with ThreadPoolExecutor(6) as pool:
+            hints = [h for _, h in pool.map(self.call, ["cat brain/a.md"] * 6) if h]
+        self.assertEqual(len(hints), 1)
 
 
 if __name__ == "__main__":
