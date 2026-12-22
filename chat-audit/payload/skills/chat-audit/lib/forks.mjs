@@ -33,8 +33,9 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
-import { projectFolders } from './discover.mjs';
+import { linesOf, projectFolders } from './discover.mjs';
 import { claudeLaunchOfFile, codexLaunch } from './origin.mjs';
+import { codexLogDirs, codexLogs, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
 const expandHome = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
@@ -299,14 +300,13 @@ function buildPair({ stats, project, o, kind, agentText, agentTs, userText, tags
 
 /** Codex interactive sessions only: codex_exec sessions carry ONE prompt delegated by a Claude session, not the user. */
 export async function pairsFromCodex(file, { project = null, keepOrphans = false } = {}) {
-  const session = path.basename(file, '.jsonl');
-  const stats = { session, file, bytes: fs.statSync(file).size, started: null, cwd: null, originator: null,
+  const session = logName(file);
+  const stats = { session, file, bytes: logBytes(file), started: null, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
   let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0;
   const pendingAsk = new Map();
-  const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
-  for await (const line of rl) {
+  for await (const line of logLines(file)) {
     if (line.length < 40) continue;
     let o;
     try { o = JSON.parse(line); } catch { continue; }
@@ -357,29 +357,9 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
 
 /** First line of a Codex rollout = session_meta; read only that much. */
 function codexMeta(file) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    let buf = Buffer.alloc(0), pos = 0;
-    const chunk = Buffer.alloc(65536);
-    while (pos < 4 * 1048576) {
-      const n = fs.readSync(fd, chunk, 0, chunk.length, pos);
-      if (!n) break;
-      buf = Buffer.concat([buf, chunk.subarray(0, n)]); pos += n;
-      const nl = buf.indexOf(10);
-      if (nl >= 0) return JSON.parse(buf.subarray(0, nl).toString('utf8')).payload || null;
-    }
-  } catch { /* fallthrough */ } finally { fs.closeSync(fd); }
-  return null;
-}
-
-function* walkJsonl(dir) {
-  let entries;
-  try { entries = fs.readdirSync(dir, { withFileTypes: true }); } catch { return; }
-  for (const e of entries) {
-    const p = path.join(dir, e.name);
-    if (e.isDirectory()) yield* walkJsonl(p);
-    else if (e.name.endsWith('.jsonl')) yield p;
-  }
+  let first;
+  try { [first] = linesOf(file); } catch (e) { skipBroken(e); return null; }
+  try { return JSON.parse(first).payload || null; } catch { return null; }
 }
 
 // ------------------------------------------------------------------ scope resolution + run
@@ -412,9 +392,8 @@ function firstTimestamp(file) {
 export function codexFiles(scopeName, sinceMs) {
   const out = [];
   const scope = scopeOf(scopeName);
-  const codexHome = process.env.CODEX_HOME || path.join(HOME, '.codex');
   // archived threads leave sessions/ for archived_sessions/ — still the user's chats
-  for (const file of [...walkJsonl(path.join(codexHome, 'sessions')), ...walkJsonl(path.join(codexHome, 'archived_sessions'))]) {
+  for (const file of codexLogs(codexLogDirs())) {
     const m = codexMeta(file);
     if (!m || !scope.codexCwd.test(m.cwd || '')) continue;
     if (Date.parse(m.timestamp || 0) < sinceMs) continue;
@@ -462,7 +441,7 @@ export async function runScope({ scope, since, out = null, examples = 0 }) {
     take(pairs);
   }
   for (const { file, launch } of codexFiles(scope, sinceMs)) {
-    const bytes = fs.statSync(file).size;
+    const bytes = logBytes(file);
     const c = sum.codex;
     if (launch.by === 'agent') { c.execSessions++; c.execBytes += bytes; continue; }   // delegated prompt, not the user
     const { pairs, stats } = await pairsFromCodex(file, { project: scope });
