@@ -16,7 +16,7 @@ import { pipeline, Transform } from 'node:stream';
 import zlib from 'node:zlib';
 
 const LOG = /^rollout-.*\.jsonl(?:\.zst)?$/;
-const CHUNK = 1 << 20;
+const CHUNK = 1 << 20, HEAD = 1 << 16;
 // Compressed bytes read at a time: the first line is nearly always in the first step, the last step is the whole file.
 const STEPS = [1 << 15, 1 << 18, Infinity];
 
@@ -120,8 +120,12 @@ function* packedChunks(file) {
 function* plainChunks(file) {
   const fd = fs.openSync(file, 'r');
   try {
-    const buf = Buffer.allocUnsafe(CHUNK);
-    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) yield buf.subarray(0, n);
+    // A small first part: most callers want the first line only.
+    let buf = Buffer.allocUnsafe(HEAD);
+    for (let n; (n = fs.readSync(fd, buf, 0, buf.length, null)) > 0;) {
+      yield buf.subarray(0, n);
+      if (buf.length < CHUNK) buf = Buffer.allocUnsafe(CHUNK);
+    }
   } finally { fs.closeSync(fd); }
 }
 
