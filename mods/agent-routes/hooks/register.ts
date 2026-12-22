@@ -229,7 +229,7 @@ async function agentDecision($: Engine, call: { subagent_type?: string; descript
     if (priority?.mode !== 'claude-only') {
       const trigger = limitTrigger(call, found.routes, agents)
       if (trigger) {
-        const limit = limitDecision(trigger, await readCodexState($))
+        const limit = limitDecision(trigger, await readCodexState($), found.routes?.opusAtLimit === true)
         if (limit.kind !== 'pass') return limit
       }
     }

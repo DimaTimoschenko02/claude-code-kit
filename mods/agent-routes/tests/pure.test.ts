@@ -390,6 +390,13 @@ test('keepModelAtLimit is an optional boolean on a route, kept only when present
   expect(one({})).toEqual({ routes: [{ work: 'w', default: 'd', agent: 'a', sol: true }], notes: [] })
 })
 
+test('opusAtLimit is an optional top-level boolean, kept only when present', () => {
+  expect(parseRoutes('{"routes":[],"opusAtLimit":true}')).toEqual({ routes: [], notes: [], opusAtLimit: true })
+  expect(parseRoutes('{"routes":[],"opusAtLimit":false}')).toEqual({ routes: [], notes: [], opusAtLimit: false })
+  expect(parseRoutes('{"routes":[],"opusAtLimit":"yes"}')).toEqual({ error: '`opusAtLimit` is not a boolean' })
+  expect(parseRoutes('{"routes":[],"opusAtLimit":null}')).toEqual({ error: '`opusAtLimit` is not a boolean' })
+})
+
 // ---- codex exec: the brief's role line ----
 
 describe('briefSource: where a codex exec brief is, and whether the command shows it without a role', () => {

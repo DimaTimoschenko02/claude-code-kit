@@ -146,8 +146,10 @@ const cell = (s: string) => oneLine(s, 300)
 /**
  * The decision for a triggered call. Codex available → deny, route to Sol. Codex at its limit (or no reading on this
  * machine) → a call on Opus/Fable is denied with the Sonnet call to make; one already on Sonnet or Haiku runs.
+ * `opusAtLimit` (the project's own field) makes Opus the stand-in: an Opus call runs too, Fable is denied with the
+ * Opus call to make.
  */
-export function limitDecision(t: Trigger, state: CodexState): Decision {
+export function limitDecision(t: Trigger, state: CodexState, opusAtLimit = false): Decision {
   if (state.kind === 'available') {
     const r = state.reading
     const seen = state.resetPassed && r.resetsAt !== null
@@ -160,11 +162,12 @@ export function limitDecision(t: Trigger, state: CodexState): Decision {
       reason: [
         `${SOURCE}: Codex не в лимите — ${seen}.`,
         `Лимит, запомненный из прошлой ошибки, устарел: отдай работу Sol по маршруту \`.claude/agent-routes.json\`${route}.`,
-        'Упадёт прогон Sol по лимиту — он сам запишет новый замер, и этот вызов пройдёт на Sonnet.',
+        `Упадёт прогон Sol по лимиту — он сам запишет новый замер, и этот вызов пройдёт на ${opusAtLimit ? 'Opus' : 'Sonnet'}.`,
       ].join(' '),
     }
   }
   if (t.family !== 'opus' && t.family !== 'fable') return { kind: 'pass' }
+  if (opusAtLimit && t.family === 'opus') return { kind: 'pass' }
   // A route marked keepModelAtLimit (design work such as a physics spec) keeps its agent's own model, never above it.
   if (t.route?.keepModelAtLimit && (t.family === t.own || (t.family === 'opus' && t.own === 'fable'))) return { kind: 'pass' }
   const r = state.kind === 'limited' ? state.reading : null
@@ -173,6 +176,18 @@ export function limitDecision(t: Trigger, state: CodexState): Decision {
   const why = state.kind === 'unknown'
     ? 'замеров Codex на этой машине нет'
     : err ? `прогон ${when(err.at)} упал: «${err.message}»` : `замер ${pct(r!.used)} от ${when(r!.at)}`
+  if (opusAtLimit) {
+    // `escalate:` is named because the checks after this one refuse a built-in or a Sonnet agent on Opus without it;
+    // with it no route marker is needed.
+    return {
+      kind: 'deny',
+      check: 'codex-limit',
+      reason: [
+        `${SOURCE}: Codex в лимите${until} (${why}), но лимит Codex — не причина для Fable: работа Sol в этом проекте идёт на Opus.`,
+        'Повтори тот же вызов с `model: "opus"` и `escalate: <почему>` в description.',
+      ].join(' '),
+    }
+  }
   const marker = t.route?.marker ? ` и ${t.route.marker} в промпте` : ''
   return {
     kind: 'deny',

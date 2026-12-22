@@ -13,8 +13,11 @@ export type Route = {
   keepModelAtLimit?: boolean
 }
 
-/** `codexLauncher`: the command the project starts Codex with; a raw `codex exec` is then refused with it. */
-export type Routes = { routes: Route[]; notes: string[]; codexLauncher?: string }
+/**
+ * `codexLauncher`: the command the project starts Codex with; a raw `codex exec` is then refused with it.
+ * `opusAtLimit`: while Codex is at its limit the project's Sol work goes to Opus, not Sonnet.
+ */
+export type Routes = { routes: Route[]; notes: string[]; codexLauncher?: string; opusAtLimit?: boolean }
 
 /** A typed agent as its file declares it; `model` is the frontmatter family, null when it inherits. */
 export type AgentDef = { name: string; description: string; model: Family | null }
@@ -99,10 +102,12 @@ export function parseRoutes(text: string): Routes | { error: string } {
   const notes = obj.notes ?? []
   if (!Array.isArray(notes) || !notes.every(isText)) return { error: '`notes` is not a list of text' }
   if (!isOptText(obj.codexLauncher)) return { error: '`codexLauncher` is not text' }
+  if (obj.opusAtLimit !== undefined && typeof obj.opusAtLimit !== 'boolean') return { error: '`opusAtLimit` is not a boolean' }
   return {
     routes: routes.slice(0, ROUTES_MAX),
     notes: (notes as string[]).slice(0, NOTES_MAX),
     ...(obj.codexLauncher === undefined ? {} : { codexLauncher: (obj.codexLauncher as string).trim() }),
+    ...(obj.opusAtLimit === undefined ? {} : { opusAtLimit: obj.opusAtLimit }),
   }
 }
 

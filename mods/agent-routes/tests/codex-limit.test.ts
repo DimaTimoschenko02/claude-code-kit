@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { codexState, limitTrigger, parseTail, when } from '../hooks/limit'
+import { codexState, limitDecision, limitTrigger, parseTail, when, type CodexState, type Trigger } from '../hooks/limit'
 import { parseRoutes, type AgentDef, type Routes } from '../hooks/routes'
 
 const HOME = '/home/fake'
@@ -263,6 +263,102 @@ test('no Codex readings on the machine: the Opus raise is still refused with Son
   const r = await agent($, STALE)
   expect(r.deny).toContain('замеров Codex на этой машине нет')
   expect(r.deny).toContain('`model: "sonnet"`')
+})
+
+// ---- opusAtLimit: the project's stand-in for Sol is Opus ----
+
+/** The same project with `opusAtLimit` set, or with no routes at all (a project of built-in agents only). */
+const withOpus = (w: World, value: boolean, routes: unknown[] = JSON.parse(ROUTES).routes) =>
+  w.files.set(`${ROOT}/.claude/agent-routes.json`, JSON.stringify({ routes, opusAtLimit: value }))
+const LIMITED = () => ({
+  [`${DAY}/rollout-limit.jsonl`]: { text: rollout(reading('2026-12-03T10:00:00Z', 100, LIMIT_UNTIL)), mtime: NOW - 60_000 },
+})
+const GP = { subagent_type: 'general-purpose', description: 'escalate: Sol hit the usage limit' }
+
+test('opusAtLimit, Codex at its limit: a built-in and a coder run on Opus and Sonnet, Fable is sent to Opus', async ($, on) => {
+  const w = world(on, LIMITED())
+  withOpus(w, true)
+  await start($)
+  expect((await agent($, { ...GP, model: 'opus' })).deny).toBeUndefined()
+  expect((await agent($, STALE)).deny).toBeUndefined()
+  expect((await agent($, { ...GP, model: 'sonnet' })).deny).toBeUndefined()
+  expect(w.calls.length).toBe(3)
+
+  const fable = await agent($, { ...GP, model: 'fable' })
+  expect(fable.deny).toContain(`Codex в лимите до ${when(Date.parse(LIMIT_UNTIL))}`)
+  expect(fable.deny).toContain('`model: "opus"`')
+  expect(fable.deny).not.toMatch(/sonnet/i)
+  expect((await agent($, { ...STALE, model: 'fable' })).deny).not.toMatch(/sonnet/i)
+  expect(w.calls.length).toBe(3)
+})
+
+test('opusAtLimit, no Codex reading: Opus runs, Fable is still refused; a project without routes is enough', async ($, on) => {
+  const w = world(on, {})
+  withOpus(w, true, [])
+  await start($)
+  expect((await agent($, { ...GP, model: 'opus' })).deny).toBeUndefined()
+  const fable = await agent($, { ...GP, model: 'fable' })
+  expect(fable.deny).toContain('замеров Codex на этой машине нет')
+  expect(fable.deny).toContain('`model: "opus"`')
+})
+
+test('opusAtLimit, a Fable call without escalate: the call the refusal asks for then runs', async ($, on) => {
+  const w = world(on, LIMITED())
+  withOpus(w, true)
+  await start($)
+  const r = await agent($, { subagent_type: 'karts-coder', model: 'fable', description: 'part 2, Codex limit' })
+  expect(r.deny).toContain('`model: "opus"` и `escalate: <почему>` в description')
+  expect((await agent($, { subagent_type: 'karts-coder', model: 'opus', description: 'escalate: part 2, Codex limit' })).deny).toBeUndefined()
+  expect(w.calls.length).toBe(1)
+})
+
+test('opusAtLimit, Codex has room: Opus is still refused and sent to Sol, the fallback named is Opus', async ($, on) => {
+  const w = world(on, {
+    [`${DAY}/rollout-a.jsonl`]: { text: rollout(reading('2026-12-03T11:19:45Z', 2, FUTURE)), mtime: NOW - 60_000 },
+  })
+  withOpus(w, true)
+  await start($)
+  const r = await agent($, STALE)
+  expect(r.deny).toContain('Codex не в лимите')
+  expect(r.deny).toContain('sol-coder.sh')
+  expect(r.deny).toContain('этот вызов пройдёт на Opus.')
+  expect(r.deny).not.toContain('на Sonnet')
+  expect(w.calls.length).toBe(0)
+})
+
+test('opusAtLimit false: Opus and Fable are refused with the Sonnet call, Sonnet runs', async ($, on) => {
+  const w = world(on, LIMITED())
+  withOpus(w, false)
+  await start($)
+  for (const model of ['opus', 'fable'] as const) expect((await agent($, { ...GP, model })).deny).toContain('`model: "sonnet"`')
+  expect((await agent($, { ...GP, model: 'sonnet' })).deny).toBeUndefined()
+  expect(w.calls.length).toBe(1)
+})
+
+test('limitDecision: the texts without the field are the ones other projects rely on, word for word', () => {
+  const at = Date.parse('2026-12-03T10:00:00Z')
+  const until = Date.parse(LIMIT_UNTIL)
+  const limited: CodexState = { kind: 'limited', reading: { at, used: 100, resetsAt: until, reached: false }, error: null }
+  const room: CodexState = { kind: 'available', reading: { at, used: 2, resetsAt: until, reached: false }, resetPassed: false }
+  const t = (family: 'opus' | 'fable'): Trigger => ({ type: 'general-purpose', family, own: null, route: null })
+  const src = 'agent-routes (a mod the owner installed)'
+  for (const args of [[], [false]] as [boolean?][]) {
+    for (const [family, name] of [['opus', 'Opus'], ['fable', 'Fable']] as const) {
+      expect(limitDecision(t(family), limited, ...args)).toEqual({
+        kind: 'deny',
+        check: 'codex-limit',
+        reason: `${src}: Codex в лимите до ${when(until)} (замер 100% от ${when(at)}), но лимит Codex — не причина для ${name}: работа Sol идёт на Sonnet. Повтори тот же вызов с \`model: "sonnet"\`. Opus — только по причинам из маршрутов: красный вердикт после авто-раунда или два прогона без сдвига.`,
+      })
+    }
+    expect(limitDecision(t('opus'), room, ...args)).toEqual({
+      kind: 'deny',
+      check: 'codex-limit',
+      reason: `${src}: Codex не в лимите — последний замер из его прогонов 2% недельного окна от ${when(at)}. Лимит, запомненный из прошлой ошибки, устарел: отдай работу Sol по маршруту \`.claude/agent-routes.json\`. Упадёт прогон Sol по лимиту — он сам запишет новый замер, и этот вызов пройдёт на Sonnet.`,
+    })
+  }
+  // A keepModelAtLimit route whose agent is on Fable by its own file keeps it under either value.
+  const design: Trigger = { type: 'designer', family: 'fable', own: 'fable', route: { work: 'w', default: 'd', agent: 'designer', sol: true, keepModelAtLimit: true } }
+  for (const v of [true, false]) expect(limitDecision(design, limited, v)).toEqual({ kind: 'pass' })
 })
 
 // ---- untouched ----
