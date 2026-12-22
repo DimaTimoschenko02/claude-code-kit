@@ -7,7 +7,6 @@
 import fs from 'node:fs';
 
 const TABLE = JSON.parse(fs.readFileSync(new URL('./model-prices.json', import.meta.url), 'utf8'));
-export const CHECKED = TABLE.checked;
 
 /** `claude-haiku-4-5-20251001` and `claude-opus-5-5[1m]` are the table's ids with a snapshot date or a context mark. */
 export const modelId = (model) => String(model ?? '').toLowerCase().replace(/\[[^\]]*\]$/, '').replace(/[-@]\d{8}$/, '');

@@ -56,8 +56,7 @@ test('tokens.mjs: a model without a price keeps its tokens, adds no dollars and 
   t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
   const call = (id, model) => JSON.stringify({ type: 'assistant', timestamp: '2026-12-10T10:00:00Z', requestId: id,
     message: { id, model, usage: { input_tokens: 0, output_tokens: M, cache_read_input_tokens: 10 * M }, content: [] } });
-  fs.writeFileSync(path.join(dir, 's.jsonl'), [call('a', 'claude-opus-5-5'), call('b', 'claude-opus-9')].join('
-'));
+  fs.writeFileSync(path.join(dir, 's.jsonl'), [call('a', 'claude-opus-5-5'), call('b', 'claude-opus-9')].join('\n'));
   const script = fileURLToPath(new URL('../payload/skills/chat-audit/lib/tokens.mjs', import.meta.url));
   const report = execFileSync(process.execPath, [script, '--dirs', dir, '--since', '2026-12-01'], { encoding: 'utf8', stdio: 'pipe', env: { ...process.env, HOME: dir } });
   assert.match(report, /calls 2 {2}cost≈\$22 {2}cacheRead 20\.0M \(\$2\)/);
