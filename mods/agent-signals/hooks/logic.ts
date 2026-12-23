@@ -56,6 +56,11 @@ export type OutcomeWindow = CallRec & {
   closed: boolean
   /** Catcher runs that answered nothing usable for this window. */
   attempts: number
+  /**
+   * The run was stopped from outside (TaskStop, the owner's interrupt), by the engine's own status: `silent` before any
+   * report was handed in, `reported` after one (`result` is then that report). Absent: the agent ended the run itself.
+   */
+  stop?: 'silent' | 'reported'
 }
 
 /** A call already written: a later report of the same agent (resumed by SendMessage) opens a new window on it. */
@@ -291,6 +296,31 @@ export const REPORTS_MAX = 20
 export const keepReport = (list: readonly Report[], r: Report): Report[] =>
   [...list, { ...r, text: clipMiddle(r.text, RESULT_CAP) }].slice(-REPORTS_MAX)
 
+const HANDBACK = 'SubagentHandback'
+const INTERRUPT_RX = /^\[Request interrupted by user/
+
+/**
+ * The report a stopped agent had handed in and never got through: its last SubagentHandback call of this run, sent back
+ * by a check (report-check refuses the first one) before the stop. Null when there is none: a delivered hand-back ended
+ * an earlier run, and an interrupt further back closed one.
+ */
+export function handedIn(rows: readonly SessionMessage[]): string | null {
+  let worked = false
+  for (const m of [...rows].reverse()) {
+    if (m.role === 'user' && INTERRUPT_RX.test(m.text.trimStart())) {
+      if (worked) return null
+      continue
+    }
+    if (m.role !== 'assistant') continue
+    worked = true
+    const u = m.toolUses.findLast(x => String(x.tool) === HANDBACK)
+    if (u === undefined) continue
+    const message = u.input['message']
+    return u.isError === true && typeof message === 'string' && message.trim() !== '' ? message : null
+  }
+  return null
+}
+
 // --- rendering what happened next ------------------------------------------------------------------------------------
 
 const OWNER_LABEL = '[владелец]'
@@ -380,12 +410,14 @@ function takeCall(s: SignalsFile, u: ToolUseSummary, ctx: Ctx): { s: SignalsFile
 
 /** A report for a waiting call opens its window; one for an agent already written and messaged since is its resumed run. */
 function takeReport(s: SignalsFile, r: Report, ctx: Ctx): { s: SignalsFile; opened: OutcomeWindow | null } {
-  const result = `${r.status === 'completed' ? '' : `[агент: ${r.status}] `}${r.text}`
+  const isStopped = r.status === 'stopped'
+  const result = isStopped ? r.handed ?? r.text : `${r.status === 'completed' ? '' : `[агент: ${r.status}] `}${r.text}`
+  const stop = isStopped ? { stop: r.handed === undefined ? ('silent' as const) : ('reported' as const) } : {}
   const waiting = s.pending.find(c => c.agentId === r.agentId)
   // The turn that answers a background report is the one after the report came.
   const turns = Math.max(0, ctx.turnSeq - (r.at + 1))
   if (waiting !== undefined)
-    return { s: { ...s, pending: s.pending.filter(c => c !== waiting) }, opened: { ...openWindow(waiting, result), turns } }
+    return { s: { ...s, pending: s.pending.filter(c => c !== waiting) }, opened: { ...openWindow(waiting, result), turns, ...stop } }
   // A foreground run reports too, before its tool result: its window opened from the transcript.
   if (s.windows.some(w => w.agentId === r.agentId && !w.closed)) return { s, opened: null }
   const done = s.done.find(d => d.agentId === r.agentId)
@@ -397,7 +429,7 @@ function takeReport(s: SignalsFile, r: Report, ctx: Ctx): { s: SignalsFile; open
     key: `${done.toolUseId}#${runs}`, toolUseId: done.toolUseId, agentId: done.agentId, agent: done.agent,
     description: oneLine(`${done.description} (продолжение ${runs})`, 200), brief, seenAt: ctx.now,
   }, result)
-  return { s: { ...s, sends, done: s.done.map(d => (d === done ? { ...d, runs } : d)) }, opened: { ...window, turns } }
+  return { s: { ...s, sends, done: s.done.map(d => (d === done ? { ...d, runs } : d)) }, opened: { ...window, turns, ...stop } }
 }
 
 /** A transcript row as a window shows it; null for a row that is no part of the story (a tool result, a skill body). */
@@ -550,7 +582,27 @@ export const CATCHER_INSTRUCTIONS = [
   'не исправил или второго отчёта не видно — «промах». Класс правила впиши в урок определению только тогда, когда',
   'второй отчёт всё ещё его нарушал («урок определению: сдаёт заглушку «жду фон» вместо итога», «урок определению:',
   'оставляет «не проверял» без ошибки закрытой двери»); исправленное — только в «что было».',
+  '',
+  'Строка «итог запуска» в блоке — тоже факт от кода: агента остановили извне (TaskStop, прерывание владельцем), сам он',
+  'работу не заканчивал. Это не заглушка и не вина агента, и обрыв не повод для урока об итоге или формате отчёта — ни',
+  'определению, ни брифу. Отчёта до остановки не было — вердикт «остановлен извне», качество «не видно», «урок',
+  'определению: —»; в «что было» — кто и зачем остановил, если видно, и что сделали следом. Отчёт до остановки был — он и',
+  'есть результат: вердикт и качество суди по нему, а не по обрыву и не по тому, что второго отчёта нет. Пробел, за',
+  'который проверка вернула отчёт, агент закрывал, когда его остановили: назови его в «что было», урока определению о',
+  'нём нет.',
 ].join('\n')
+
+/** The verdict of a run stopped before it handed anything in: a fact, so code writes it. */
+export const STOPPED_VERDICT = 'остановлен извне'
+
+const STOP_LINE = {
+  silent: 'итог запуска (факт от кода): агента остановили извне, отчёта он сдать не успел; ниже — что он успел написать',
+  reported: 'итог запуска (факт от кода): агента остановили извне уже после того, как он сдал отчёт (проверка вернула его на доработку); ниже — этот отчёт',
+} as const
+
+/** What the catcher may not decide: a run stopped with nothing handed in has no verdict, no quality and no lesson of its own. */
+export const withStop = (w: OutcomeWindow, f: Fields): Fields =>
+  w.stop === 'silent' ? { ...f, verdict: STOPPED_VERDICT, quality: 'не видно', lessons: { ...f.lessons, definition: '' } } : f
 
 export function windowBlock(w: OutcomeWindow, check?: string): string {
   const owner = w.owner.length === 0 ? '' : `\nСлова владельца в окне, дословно:\n${w.owner.map(o => `- «${o}»`).join('\n')}`
@@ -559,6 +611,7 @@ export function windowBlock(w: OutcomeWindow, check?: string): string {
     `агент: ${w.agent.name} (определение ${w.agent.definition}; проект сессии ${w.agent.project})`,
     `описание вызова: ${w.description === '' ? '—' : w.description}`,
     `бриф:\n${w.brief === '' ? '—' : w.brief}`,
+    ...(w.stop === undefined ? [] : [STOP_LINE[w.stop]]),
     `результат агента:\n${w.result === '' ? '—' : w.result}`,
     `что было следом (${w.turns} ход(а) главной сессии после результата):\n${w.follow === '' ? '— (окно закрылось без ходов)' : w.follow}${owner}`,
     ...(check === undefined ? [] : [check]),
@@ -598,10 +651,10 @@ export function checkLinesOf(text: string, agentIds: ReadonlySet<string>): Check
 /**
  * The line a window gets from report-check, or undefined when the log has no line of its agent. Every check of the agent
  * id counts (a SendMessage resume keeps the id, so a resumed run shares its agent's history), and each sending back is
- * paired with the next second report for the same rule. The quoted report text is the agent's: flattened, bounded,
+ * paired with the next second report for the same rule; a stopped agent had no time for one. The quoted report text is the agent's: flattened, bounded,
  * inside «».
  */
-export function checkSummary(lines: readonly CheckLine[], agentId: string | null): string | undefined {
+export function checkSummary(lines: readonly CheckLine[], agentId: string | null, isStopped = false): string | undefined {
   if (agentId === null) return undefined
   const mine = lines.filter(l => l.agentId === agentId).sort((x, y) => x.ts.localeCompare(y.ts))
   if (mine.length === 0) return undefined
@@ -616,7 +669,7 @@ export function checkSummary(lines: readonly CheckLine[], agentId: string | null
   const parts = sent.map(l => {
     const quote = l.lines?.[0] === undefined ? '' : `: «${oneLine(l.lines[0], 160).replace(/[«»]/g, '"')}»`
     const after = mine.find(x => x.phase === 'second' && x.rule === l.rule && x.ts > l.ts)
-    const fixed = after === undefined ? 'не видно (второго отчёта нет)' : after.fixed === true ? 'да' : 'нет'
+    const fixed = after === undefined ? (isStopped ? 'не успел (агента остановили)' : 'не видно (второго отчёта нет)') : after.fixed === true ? 'да' : 'нет'
     return `${l.rule} (${l.kind ?? '—'})${quote}; второй отчёт исправил: ${fixed}`
   })
   return `проверка отчёта (report-check): вернула отчёт агенту ${times} раз(а) — ${parts.join('; ')}`

@@ -12,6 +12,8 @@ export type Report = {
   text: string
   /** The main turn count when it arrived. */
   at: number
+  /** Of a stopped run: the report it had handed in before the stop, from its own transcript; the run adds it. */
+  handed?: string
 }
 
 export type AgentSignalsRun = {

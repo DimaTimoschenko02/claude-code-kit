@@ -41,6 +41,7 @@ import {
   siblingRoots,
   isValidName,
   fromLastTurns,
+  handedIn,
   journalHead,
   keepReport,
   journalName,
@@ -57,6 +58,7 @@ import {
   settle,
   tildePath,
   toSlash,
+  withStop,
   worktreeMain,
 } from './logic'
 
@@ -338,13 +340,21 @@ async function reportChecks($: EngineInterface, c: Config, batch: readonly Outco
     const text = size <= CHECK_LOG_TAIL ? await $.fs.read(path) : (await $.fs.read(path, { offset: size - CHECK_LOG_TAIL, length: CHECK_LOG_TAIL })).replace(/^[^\n]*\n/, '')
     const lines = checkLinesOf(text, ids)
     for (const w of batch) {
-      const line = checkSummary(lines, w.agentId)
+      const line = checkSummary(lines, w.agentId, w.stop !== undefined)
       if (line !== undefined) out.set(w.key, line)
     }
   } catch (err) {
     $.ui.log(`agent-signals: report-check log not read: ${String(err)}`, { to: 'debug' })
   }
   return out
+}
+
+/** A stopped run's report with what the agent had handed in before the stop; any other report as it is. */
+async function withHandedIn($: EngineInterface, r: Report): Promise<Report> {
+  if (r.status !== 'stopped') return r
+  const rows = await $.session.messages({ agentId: r.agentId }).catch(() => [])
+  const handed = 'deny' in rows ? null : handedIn(rows)
+  return handed === null ? r : { ...r, handed }
 }
 
 async function runOnce($: EngineInterface, c: Config): Promise<void> {
@@ -364,10 +374,11 @@ async function runOnce($: EngineInterface, c: Config): Promise<void> {
     // the hash as the call is taken: a definition edited after the run must not be credited with it
     if (ref !== null) known.set(n, { ...ref, hash: await definitionHash($, c, ref.definition) })
   }
+  const reports = await Promise.all(taken.reports.map(r => withHandedIn($, r)))
   const t0 = await $.clock.now()
   // A restart counts turns from 0 again: then every turn this process ended is new.
   const delta = taken.turnSeq >= before.turnSeq ? taken.turnSeq - before.turnSeq : taken.turnSeq
-  let s = advance(before, rows, { refs: known, now: t0, turnSeq: taken.turnSeq, delta, reports: taken.reports })
+  let s = advance(before, rows, { refs: known, now: t0, turnSeq: taken.turnSeq, delta, reports })
   s = { ...s, cursor: rows.at(-1)?.uuid ?? s.cursor }
   const closed = s.windows.filter(w => w.closed)
   if (closed.length === 0) {
@@ -410,7 +421,7 @@ async function runOnce($: EngineInterface, c: Config): Promise<void> {
   const byFolder = new Map<string, { a: AgentRef; texts: string[]; ws: OutcomeWindow[] }>()
   for (const { w, f } of toWrite) {
     const g = byFolder.get(w.agent.folder) ?? { a: w.agent, texts: [], ws: [] }
-    g.texts.push(entryText(w, f, w.seenAt > 0 ? w.seenAt : now, c.sid))
+    g.texts.push(entryText(w, withStop(w, f), w.seenAt > 0 ? w.seenAt : now, c.sid))
     g.ws.push(w)
     byFolder.set(w.agent.folder, g)
   }

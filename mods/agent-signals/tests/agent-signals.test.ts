@@ -21,6 +21,8 @@ type World = {
   /** The last commit of a real definition file, as `git log -1 --format=%h` prints it; absent: not in a repo. */
   git: Map<string, string>
   messages: SessionMessage[]
+  /** What `$.session.messages({ agentId })` gives for an agent of the session: its own transcript. */
+  agentRows: Map<string, SessionMessage[]>
   calls: ModelCompleteInput[]
   /** The catcher's answer to a call; default: a well-formed block per key the prompt names. */
   reply: (req: ModelCompleteInput) => ModelCompleteResult
@@ -66,6 +68,7 @@ function world(on: On, o: WorldOpts = {}): World {
     links: new Map(Object.entries(o.links ?? {})),
     git: new Map(Object.entries(o.git ?? { [`${ROOT}/.claude/agents/karts-reviewer.md`]: '1a2b3c4' })),
     messages: [],
+    agentRows: new Map(),
     calls: [],
     reply: wellFormed,
     noTranscript: false,
@@ -77,6 +80,7 @@ function world(on: On, o: WorldOpts = {}): World {
   on('session.id', () => ({ value: SID }))
   on('session.messages', (_$, e) => {
     if (w.noTranscript) return { deny: '$.session.messages is not available' } as never
+    if (e.agentId !== undefined) return { value: w.agentRows.get(e.agentId) ?? { deny: `no agent ${e.agentId}` } } as never
     const rows = w.messages.map((m, i) => ({ ...m, uuid: `u${i + 1}` }))
     if (e.after !== undefined) {
       const at = rows.findIndex(r => r.uuid === e.after)
@@ -732,6 +736,102 @@ describe('report-check\'s verdict in the window', () => {
     await reply($, w)
     expect(w.calls[0]?.promptBlocks?.at(-1)?.text).not.toContain('проверка отчёта')
     expect(journal(w, 'karts-reviewer')).toContain('- реакция: принял')
+  })
+})
+
+describe('a run stopped from outside', () => {
+  const LAUNCHED = (id: string): string => `Async agent launched successfully. (internal)\nagentId: ${id} (internal ID)\nThe agent is working in the background.`
+  const INTERRUPTED: SessionMessage = { role: 'user', text: '[Request interrupted by user]', toolUses: [] }
+  const handIn = (message: string, refused: boolean): SessionMessage =>
+    said('', { tool_use_id: `hb-${message.length}`, tool: 'SubagentHandback', input: { message }, text: refused ? '<tool_use_error>report-check: отчёт не доставлен</tool_use_error>' : 'Report delivered to your caller.', ...(refused ? { isError: true } : {}) } as ToolUseSummary)
+  /** The catcher's model as it did in the journals: a stopped run is a stub, a miss, and a lesson for the definition. */
+  const blamed = (req: ModelCompleteInput): ModelCompleteResult =>
+    answered(
+      keysOf(req.prompt)
+        .map(k => block(k, { reaction: 'бросил', quality: 'промах' }).replace('вердикт агента: PASS', 'вердикт агента: заглушка').replace('урок определению: —', 'урок определению: сдаёт обрывок мысли вместо итога'))
+        .join('\n\n'),
+    )
+  /** One background call, its report as the engine raises it, then the owner's next message; the written journal. */
+  const outcome = async ($: Engine, w: World, status: 'completed' | 'stopped', text: string): Promise<string> => {
+    await start($)
+    w.messages.push(owner('собери'), said('Зову.', agentCall('toolu_s', 'karts-reviewer', { text: LAUNCHED('s1'), agentId: 's1' })))
+    await reply($, w)
+    await report($, 's1', 'karts-reviewer', text, status)
+    w.messages.push(said('Дальше сам.', bash('toolu_n', 'git diff', 'ok')))
+    await reply($, w)
+    w.messages.push(owner('ок'), said('Иду.'))
+    await reply($, w)
+    return journal(w, 'karts-reviewer')
+  }
+
+  test('stopped in the middle of its work: not the agent\'s stub, whatever the catcher says of the fragment', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = blamed
+    w.agentRows.set('s1', [owner('собери части C и D'), said('Look at a manual test for style (~314–370)', bash('b1', 'wc -l x', '365 x')), INTERRUPTED])
+    const j = await outcome($, w, 'stopped', 'Look at a manual test for style (~314–370)')
+    expect(j).toContain('- вердикт агента: остановлен извне\n- реакция: бросил\n- качество: не видно\n')
+    expect(j).not.toContain('урок определению')
+    expect(w.calls[0]?.prompt).toContain('итог запуска (факт от кода): агента остановили извне')
+  })
+
+  test('stopped seconds after the launch with nothing written: the same', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = blamed
+    const j = await outcome($, w, 'stopped', '') // its transcript cannot be read either
+    expect(j).toContain('- вердикт агента: остановлен извне\n')
+    expect(j).toContain('- качество: не видно\n')
+    expect(j).not.toContain('урок определению')
+  })
+
+  test('stopped after a report it had handed in: judged by that report, not by the cut', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.files.set(`${HOME}/.claude/state/report-check/log.jsonl`, JSON.stringify({ ts: '2026-12-16T21:33:21.044Z', session: SID, agent: 'karts-reviewer', agentId: 's1', via: 'handback', len: 60, phase: 'first', rule: 'unchecked', kind: 'unchecked', bounced: true, lines: ['соответствие id и имени не проверял'] }))
+    w.agentRows.set('s1', [owner('ответь на три вопроса'), handIn('1. найдено: PR #331. 2. никто не пишет. 3. статус 19.', true), said('', bash('b2', 'grep -rn status', '7 => Отменено')), INTERRUPTED])
+    const j = await outcome($, w, 'stopped', '')
+    const prompt = w.calls[0]?.prompt ?? ''
+    expect(prompt).toContain('результат агента:\n1. найдено: PR #331. 2. никто не пишет. 3. статус 19.')
+    expect(prompt).toContain('остановили извне уже после того, как он сдал отчёт')
+    expect(prompt).toContain('второй отчёт исправил: не успел (агента остановили)')
+    expect(prompt).not.toContain('второго отчёта нет)')
+    expect(j).toContain('- вердикт агента: PASS\n- реакция: принял\n- качество: справился\n') // the catcher's own judgement stands
+  })
+
+  test('a resumed run stopped with nothing handed in is not credited with the first run\'s report', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = blamed
+    w.agentRows.set('s1', [owner('ответь'), handIn('старый отчёт, часть 1', true), handIn('старый отчёт целиком', false), owner('теперь проверь вторую часть'), said('Смотрю.'), INTERRUPTED])
+    const j = await outcome($, w, 'stopped', 'Смотрю.')
+    expect(j).toContain('- вердикт агента: остановлен извне\n')
+    expect(w.calls[0]?.prompt).not.toContain('старый отчёт')
+  })
+
+  test('nor with one an earlier stop cut off', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = blamed
+    w.agentRows.set('s1', [owner('ответь'), handIn('отчёт до первой остановки', true), INTERRUPTED, owner('продолжай'), said('Смотрю.'), INTERRUPTED])
+    const j = await outcome($, w, 'stopped', 'Смотрю.')
+    expect(j).toContain('- вердикт агента: остановлен извне\n')
+  })
+
+  test('a stopped run the catcher never answers for is written the same way', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = () => answered('не понял')
+    await outcome($, w, 'stopped', '')
+    for (let i = 0; i < MAX_ATTEMPTS; i++) {
+      w.messages.push(said('Ещё.'))
+      await reply($, w)
+    }
+    expect(journal(w, 'karts-reviewer')).toContain('- вердикт агента: остановлен извне\n')
+  })
+
+  test('an agent that ended its own turn with a stub stays a miss, its lesson with it', { options: OPTIONS }, async ($, on) => {
+    const w = world(on)
+    w.reply = blamed
+    w.agentRows.set('s1', [owner('собери'), handIn('Жду завершения фона.', false)])
+    const j = await outcome($, w, 'completed', 'Жду завершения фона.')
+    expect(j).toContain('- вердикт агента: заглушка\n- реакция: бросил\n- качество: промах\n')
+    expect(j).toContain('- урок определению: сдаёт обрывок мысли вместо итога')
+    expect(w.calls[0]?.prompt).not.toContain('итог запуска (факт от кода)')
   })
 })
 
