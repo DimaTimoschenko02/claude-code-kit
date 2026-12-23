@@ -52,12 +52,7 @@ BLOCKED = [
     'cat ctx.env.local',
     'cat dir/ctx.env.adminLogins',
     'cat ctx.env.ADMIN',
-    # A credential-looking name stays blocked in code references too.
-    'rg -n "process.env.API_TOKEN" src',
-    'rg "process.env.GITHUB_PERSONAL_ACCESS_TOKEN" .',
-    'rg "import.meta.env.VITE_PRIVATE_KEY" src',
-    # A bare accessor and an inline dump are not a named read.
-    'rg -n "process.env" src',
+    # An inline dump is not a named read.
     'node -e "console.log(process.env.NODE_ENV)"',
     # Printing a credential variable: any number of name segments before the keyword.
     'echo $SOME_TOKEN',

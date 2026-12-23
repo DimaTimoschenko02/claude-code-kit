@@ -65,7 +65,10 @@ input_text() {
 # The command without the data it carries, for rules that misfire on text (heredocs, quoted args).
 #   line:  blank heredoc bodies no shell runs, then quoted strings that expand nothing — unless the
 #          command hands a quoted string to a shell (ssh, sh -c, su -c, eval, xargs), where quotes are code.
-#   paths: blank heredoc bodies written into a file by cat/tee, and existence tests (test -f, [ -s ).
+#   paths: blank heredoc bodies written into a file by cat/tee, existence tests (test -f, [ -s ), and what
+#          hide_names knows to be only a name: listings, exclusion masks, process.env as a search pattern.
+#          A letter before .env is no exemption by itself: prod.env and db-creds.env are files.
+#          Residual: grep over a file named exactly process.env.
 data_view() {
   python3 -c '
 import re, sys
@@ -75,6 +78,125 @@ SHELL = re.compile(r"(?:^|[\s;&|(])(?:ba|z|da|k)?sh(?:\s+-\w+)*$|\bssh\b")
 WRITER = re.compile(r"(?:^|[\s;&|(])(?:cat\s*>>?\s*\S+|tee(?:\s+-a)?\s+\S+)$")
 SEARCH = re.compile(r"(\b(?:rg|grep|egrep|fgrep|ag|git\s+grep)\b(?:\s+-[-\w=]+(?:\s+\d+)?)*\s+(?:-e\s+|--regexp[= ])?)(\x27[^\x27]*\x27|\"[^\"$`]*\")")
 QUOTED_CODE = re.compile(r"\bssh\b|\b(?:ba|z|da|k)?sh\s+-\w*c|\bsu\s+-c|\beval\b|\bxargs\b")
+
+EXCLUDE = re.compile(r"(?<=\s)(?:(?:-g|--glob|--iglob)[ =]?([\x27\"]?)![^\s\x27\"$`;|&<>()]*\1|--exclude(?:-dir)?[ =]([\x27\"]?)[^\s\x27\"$`;|&<>()]*\2)(?=\s|$)")
+ENV_OBJECT = re.compile(r"(?:(?<![A-Za-z0-9_$./\\~-])|(?<=[\s{(,\[]\.\.\.))(?:process|import\.meta)\\?\.env(?:\\?\.[A-Z_][A-Z0-9_]*)?(?![A-Za-z0-9_/\\-]|\.[A-Za-z0-9_])")
+SHELL_TOKEN = re.compile(r"\\.|\$\x27(?:[^\x27\\]|\\.)*\x27|\x27[^\x27]*\x27|\"(?:[^\"\\]|\\.)*\"|<<<|<<-?|\|\||\|&|&&|&>|[<>]&|[;|&\n()`\x27\"#]", re.S)
+HERE_WORD = re.compile(r"[ \t]*([\x27\"]?)([\w.-]+)\1")
+SEARCH_CMD = re.compile(r"\s*(?:(?:do|then|else|if|while|until|time|!|\{)\s+)*(?:rg|grep|egrep|fgrep|ag|git\s+grep)\s")
+LIST_CMD = re.compile(r"\s*(?:ls|stat|git(?:\s+-C\s+[\w./~-]+)?\s+(?:check-ignore|ls-files))\s")
+NAME_FILTER = re.compile(r"\s*(?:(?:head|tail|wc|cut|tr|grep|egrep|fgrep|rg)\s[^\n]*|wc|(?:head|tail|sort|uniq|cat|column)(?:\s+-(?!o)[a-np-zA-Z0-9]+)*)\s*$")
+QUIET = re.compile(r"(?:2|&)?>\s*/dev/null(?=\s|$)|2>&1")
+LEAD_WORD = re.compile(r"\s*(?:(do|then|else|elif|time|!)|(if|while|until|\{)|(for|select)|(fi|done|\})|(case|esac|function|exec|coproc))(?=\s|$)")
+EDIT_CMD = re.compile(r"\s*(?:(?:do|then|else)\s+)?sed\s")
+SED_ENV = re.compile(r"(?<=/)(?:process|import\.meta)\\?\.env(?:\\?\.[A-Z_][A-Z0-9_]*)?(?=/)")
+PY_EDIT = re.compile(r"\s*python3?(?:\s+-)?\s*<<-?\s*[\x27\"]?\w+[\x27\"]?\s*$")
+SPAWNS = re.compile(r"subprocess|system|popen|spawn|exec|pty", re.I)
+RUNS_JS = re.compile(r"\b(?:node\w*|\w*tsx?-node|tsx|vite-node|deno|bunx?|npx|zx|esno|electron|mongosh|docker|podman|kubectl|ssh)\b|\$\{?\w*(?:NODE|node)")
+LAST_ARG = re.compile(r"\$_\b|\$\{_|!\$")
+
+# The simple commands of a shell text as [start, end, depth, separator before, separator after]. One pass, quotes, comments
+# and heredoc bodies skipped. None when the text does not parse: then nothing is exempt.
+def simple_commands(s):
+    cmds, bodies, pos, start, depth, before, ticks = [], [], 0, 0, 0, "", False
+    while True:
+        m = SHELL_TOKEN.search(s, pos)
+        if not m:
+            break
+        t, at, pos = m.group(0), m.start(), m.end()
+        if t in ("\x27", "\""):
+            return None
+        if t[0] in "\\$\x27\"" or t in ("<<<", "&>", "<&", ">&"):
+            continue
+        if t == "#":
+            if at == 0 or s[at - 1] in " \t\n;|&()":
+                pos = s.find("\n", at)
+                pos = len(s) if pos < 0 else pos
+                if not s[start:at].strip():
+                    start = pos
+            continue
+        if t in ("<<", "<<-"):
+            word = HERE_WORD.match(s, pos)
+            if not word:
+                return None
+            bodies.append(word.group(2)); pos = word.end()
+            continue
+        joined = t == "\n" and before in ("|", "|&", "&&", "||") and not s[start:at].strip()
+        if not joined:
+            cmds.append([start, at, depth, before, t])
+            before = t
+        if t == "\n":
+            for word in bodies:
+                end = re.compile(r"^[ \t]*" + re.escape(word) + r"[ \t]*$", re.M).search(s, pos)
+                if not end:
+                    return None
+                pos = end.end()
+            bodies = []
+        elif t == "`":
+            ticks = not ticks
+            depth += 1 if ticks else -1
+        elif t in "()":
+            depth += 1 if t == "(" else -1
+        if depth < 0:
+            return None
+        start = pos
+    cmds.append([start, len(s), depth, before, ""])
+    return None if depth or bodies else cmds
+
+# How many groups and loops each simple command sits in; None when they do not pair up or a word here can redirect them all.
+def compound_depth(texts):
+    depths, depth = [], 0
+    for t in texts:
+        at = 0
+        while True:
+            m = LEAD_WORD.match(t, at)
+            if not m:
+                break
+            at = m.end()
+            if m.group(5):
+                return None
+            depth += 1 if m.group(2) or m.group(3) else -1 if m.group(4) else 0
+            if depth < 0:
+                return None
+            if m.group(3) or m.group(4):
+                break
+        depths.append(depth)
+    return None if depth else depths
+
+# Hides the names a command only searches past or lists. An allowlist: a form it does not know stays visible.
+#   search tools (rg, grep, ag, git grep): exclusion masks and process.env, which there is a word to look for, not a value.
+#   edits (sed, a python heredoc that starts nothing): process.env is code being written, unless JavaScript also runs here.
+#   listings: names only, and only when the names go to the screen, at most through head, grep and the like. A listing
+#   inside $(...), a group or a loop, redirected to a file, or piped anywhere else can feed the names to a reader.
+def hide_names(s):
+    cmds = simple_commands(s)
+    if cmds is None:
+        return s
+    texts = [s[c[0]:c[1]].replace("\\\n", " ") for c in cmds]
+    nested = compound_depth(texts)
+    listings = nested is not None and not (LAST_ARG.search(s) or re.search(r"\"[^\"]*(?:\$\(|`)", s))
+    edits = not RUNS_JS.search(s)
+    out, to_screen = [], True
+    for i in range(len(cmds) - 1, -1, -1):
+        start, end, depth, before, after = cmds[i]
+        text, seg = texts[i], s[start:end]
+        plain = QUIET.sub("", text)
+        rest_ok = after not in ("(", "`") and (after not in ("|", "|&") or to_screen)
+        whole = before not in (")", "`") and "$(" not in text and "`" not in text
+        if whole and SEARCH_CMD.match(text):
+            seg = ENV_OBJECT.sub("ENV_OBJECT_REF", EXCLUDE.sub("EXCLUDE_MASK", seg))
+        elif whole and edits and EDIT_CMD.match(text):
+            seg = SED_ENV.sub("ENV_OBJECT_REF", ENV_OBJECT.sub("ENV_OBJECT_REF", seg))
+        elif whole and listings and depth == nested[i] == 0 and rest_ok and LIST_CMD.match(text) and "<" not in plain and ">" not in plain:
+            seg = " LISTING "
+        to_screen = rest_ok and "<" not in plain and ">" not in plain and bool(NAME_FILTER.match(plain))
+        gap = s[end:cmds[i + 1][0]] if i + 1 < len(cmds) else ""
+        if edits and after == "\n" and PY_EDIT.match(text) and not SPAWNS.search(gap):
+            gap = ENV_OBJECT.sub("ENV_OBJECT_REF", gap)
+        out.append(gap)
+        out.append(seg)
+    out.append(s[:cmds[0][0]])
+    return "".join(reversed(out))
 
 def strip_bodies(keep):
     return HEREDOC.sub(lambda m: m.group(0) if keep(m.group(1).rstrip(), m.group(4)) else
@@ -104,7 +226,9 @@ def blank_quotes(s):
 if mode == "paths":
     text = strip_bodies(lambda head, rest: not (WRITER.search(head) or
                         (re.search(r"(?:^|[\s;&|(])cat$", head) and rest.lstrip().startswith(">"))))
-    text = re.sub(r"(?:\btest|\[\[?)\s+(?:!\s+)?-[efsdr]\s+\S+", "EXISTS_CHECK", text)
+    if not LAST_ARG.search(text):
+        text = re.sub(r"(?:\btest|\[\[?)\s+(?:!\s+)?-[efsdrL]\s+\S+", "EXISTS_CHECK", text)
+    text = hide_names(text)
     # A quoted search pattern is what the tool looks for, not a file it reads; its file arguments are still checked.
     # The value of a file option (-f pattern file, -g/--glob, --include) picks files, so it stays, and so
     # does a pattern naming an env variable the reference rules above left visible (a credential name,
