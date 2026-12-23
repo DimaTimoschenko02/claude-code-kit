@@ -486,3 +486,38 @@ await test('the session-start hook also moves the Codex config default', (t) => 
   assert.equal(result.status, 0);
   assert.equal(readFileSync(join(home, 'config.toml'), 'utf8'), 'model = "gpt-6.2-sol"\n');
 });
+
+await test('project routing selects a family and effort and refuses unknown or unavailable settings', (t) => {
+  const { root } = fixture(t);
+  const home = codexHome(t, ['gpt-6.2-sol', 'gpt-6.4-astra', 'gpt-6.10-astra']);
+  const route = (model, effort) => writeFileSync(join(root, '.claude/agent-routes.json'),
+    JSON.stringify({ routing: { codexRoles: { [ROLE]: { model, effort } } } }));
+  route('sol', 'low');
+  assert.equal(runWith(root, home).status, 0);
+  assert.match(readRole(root), /^model_reasoning_effort = "low"$/m);
+  const saved = readRole(root);
+  for (const args of [['oops', 'high'], ['astra', 'oops']]) {
+    route(...args);
+    assert.equal(runWith(root, home).status, 1);
+  }
+  route('astra', 'medium');
+  assert.equal(run(root).status, 1);
+  assert.equal(readRole(root), saved);
+  assert.equal(runWith(root, home).status, 0);
+  assert.equal(modelOf(readRole(root)), 'gpt-6.10-astra');
+  assert.match(readRole(root), /^model_reasoning_effort = "medium"$/m);
+  assert.equal(runWith(root, home, '--check').status, 0);
+});
+
+await test('a project table suffix survives regeneration and never overwrites extra restrictions', (t) => {
+  const { root } = fixture(t);
+  const suffix = '[features]\nshell_tool = false\n';
+  writeFileSync(join(root, '.codex/roles.d', ROLE + '.tables.toml'), suffix);
+  assert.equal(run(root).status, 0);
+  assert.ok(readRole(root).endsWith(suffix));
+  assert.equal(run(root, '--check').status, 0);
+  const extra = readRole(root) + 'apps = false\n';
+  writeFileSync(join(root, '.codex/agents', ROLE + '.toml'), extra);
+  assert.equal(run(root).status, 1);
+  assert.equal(readRole(root), extra);
+});

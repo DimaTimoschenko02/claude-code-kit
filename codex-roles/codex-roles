@@ -25,7 +25,7 @@ for (let i = 0; i < args.length; i++) {
   console.error('Usage: codex-roles [--root <dir>] [--check] | --config <config.toml> [--check]');
   process.exit(2);
 }
-// The family is the routing rule (every role runs Sol); the version is not ours to pin. It follows the catalog Codex
+// The family is a per-role routing rule (Sol by default); the version is not ours to pin. It follows the catalog Codex
 // keeps in $CODEX_HOME/models_cache.json, so a new release reaches every role on the next run — a session-start hook
 // runs this converter. A pinned `gpt-6.1-sol` here kept every role on 6.1 after 6.2 shipped.
 const CODEX_FAMILY = 'sol';
@@ -108,6 +108,17 @@ const MAIN = (() => {
 const SRC = join(ROOT, '.claude', 'agents');
 const OUT = join(ROOT, '.codex', 'agents');
 
+const routesFile = join(ROOT, '.claude', 'agent-routes.json');
+const routes = existsSync(routesFile) ? JSON.parse(readFileSync(routesFile, 'utf8')).routing?.codexRoles ?? {} : {};
+function route(name) {
+  if (!Object.hasOwn(routes, name)) return { model: CODEX_FAMILY, effort: CODEX_EFFORT };
+  const entry = routes[name];
+  if (!['sol', 'astra'].includes(entry?.model) || !['low', 'medium', 'high', 'xhigh'].includes(entry?.effort)) {
+    throw new Error('Invalid routing.codexRoles.' + name + ' in ' + routesFile);
+  }
+  return entry;
+}
+
 // The shared preamble: how Claude's role text maps onto Codex (tools, skills, delegation, hooks as claims to verify).
 const hasMemory = existsSync(join(MAIN, '.claude', 'memory', 'MEMORY.md'));
 const COMMON = "# Native Codex runtime adaptation\n\nApply the role contract below in Codex. It preserves the source role's scope, evidence, verification commands and report format. Native tool names replace Claude tool spellings: read files with the available file-reading tool or a read-only terminal command; search with rg; Read/Write/Edit mean the corresponding native file operations. Skill(name) and /name mean read the complete `{MAIN}/.claude/skills/<name>/SKILL.md` and its applicable references before acting; this replaces Claude's Skill tool and is not an automatic preload.\n\nUse the model and effort in this TOML. Source references to Opus, Sonnet, Haiku or Fable describe source routing, never a request to run Claude. Never launch Claude, Claude Workflow, cx, codex-delegate, or a Codex CLI/plugin wrapper to delegate this task. If delegation is permitted by this role and explicitly authorized by the caller, use native Codex agents; otherwise report the needed follow-up to the parent. A role name not available natively is a missing capability, not permission to call Claude.\n\nThis role is for `{MAIN}` and its assigned checkout/worktree. For a globally discovered role used from another project, return a scope mismatch. Resolve repo-relative code paths against the caller's assigned checkout (when Codex runs from a folder above the repo, the repo is `{MAIN}`). Read its CLAUDE.md, applicable .claude/rules and the shared memory index `{MAIN}/.claude/memory/MEMORY.md` before domain work; read only the relevant memory topics. Source claims that memory or skills are already loaded mean explicitly read them here. Preserve the same memory files; do not create a second Codex memory store.\n\nTreat source statements that a Claude hook or tool has already run as requirements to verify in this Codex session, not evidence it ran. A gate may be skipped only when the caller supplies its actual current output or the role explicitly forbids that gate; report missing evidence. Preserve explicit verification and final-status/verdict formats below. Codex agents inherit the parent's permissions and MCP servers: this role's restrictions are instructions, not an independent sandbox or an exact native tool allowlist. A denied action is reported to the parent; do not bypass it.";
@@ -174,15 +185,20 @@ function build(path) {
   if (post) pre.push(post);
   const sha = createHash('sha256').update(bytes).digest('hex');
   const existing = join(OUT, `${fm.name}.toml`);
-  const model = pickModel(CODEX_FAMILY, existsSync(existing) ? readFileSync(existing, 'utf8').match(MODEL_LINE)?.[1] : null);
-  return { name: fm.name, toml: [
+  const { model: family, effort } = route(fm.name);
+  const model = pickModel(family, existsSync(existing) ? readFileSync(existing, 'utf8').match(MODEL_LINE)?.[1] : null);
+  if (!model && Object.hasOwn(routes, fm.name)) throw new Error('No known ' + family + ' model for this route');
+  const file = join(ROOT, '.codex', 'roles.d', fm.name + '.tables.toml');
+  const suffix = existsSync(file) ? readFileSync(file, 'utf8').trim().replaceAll('\r\n', '\n') : '';
+  if (suffix && !suffix.startsWith('[')) throw new Error('Expected a role table in ' + file);
+  return { name: fm.name, suffix, toml: [
     `# Converted from .claude/agents/${basename(path)}`,
     `# Source SHA-256: ${sha}`,
-    `# Source model/effort: ${fm.model ?? 'inherit'}/${fm.effort ?? 'default'}; Codex: newest ${CODEX_FAMILY} in the Codex catalog/${CODEX_EFFORT}.`,
+    `# Source model/effort: ${fm.model ?? 'inherit'}/${fm.effort ?? 'default'}; Codex: newest ${family} in the Codex catalog/${effort}.`,
     `name = ${JSON.stringify(fm.name)}`,
     `description = ${JSON.stringify(fm.description ?? '')}`,
     ...(model ? [`model = "${model}"`] : []),
-    `model_reasoning_effort = "${CODEX_EFFORT}"`,
+    `model_reasoning_effort = "${effort}"`,
     `developer_instructions = ${TQ}`,
     pre.join('\n\n'),
     '',
@@ -190,6 +206,7 @@ function build(path) {
     '',
     body,
     TQ,
+    ...(suffix ? ['', suffix] : []),
     '',
   ].join('\n') };
 }
@@ -198,7 +215,7 @@ function build(path) {
 // so any prefix before `.claude/agents/<file>.md` still marks the file as ours to rewrite or remove.
 const OURS = /^# Converted from (?:.*[\\/])?\.claude[\\/]agents[\\/]([^\\/]+\.md)\s*$/;
 const sourceOf = (text) => text.split(/\r?\n/, 1)[0].match(OURS)?.[1] ?? null;
-// We never write TOML tables, so a table in a file of ours (`[features]` shell_tool = false…) is a hand-added hard gate:
+// Except for a matching project suffix, a table in a file of ours (`[features]` shell_tool = false…) is a hand-added hard gate:
 // rewriting or deleting the file would silently drop it. Tables inside the ''' instruction strings do not count.
 const handTables = (text) => text.replace(/'''[\s\S]*?'''/g, '').match(/^[ \t]*\[[^\]\r\n]+\][ \t]*$/gm) ?? [];
 
@@ -241,7 +258,11 @@ for (const f of readdirSync(SRC).filter((f) => f.endsWith('.md')).sort()) {
     continue;
   }
   const tables = cur === null ? [] : handTables(cur);
-  if (tables.length) {
+  // Only adopt matching tables. An extra restriction, even inside a known table, must survive.
+  const normalized = cur?.replaceAll('\r\n', '\n').trimEnd();
+  const managed = role.suffix && normalized?.endsWith('\n' + role.suffix)
+    && !handTables(normalized.slice(0, -role.suffix.length)).length;
+  if (tables.length && !managed) {
     const bumped = bumpModel(cur);
     if (bumped !== cur) {
       changed.push(`${role.name} (model only)`);
