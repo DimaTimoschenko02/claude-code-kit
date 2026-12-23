@@ -1,7 +1,7 @@
 import type { ModelCompleteInput, ModelCompleteResult, On, SessionMessage, ToolUseSummary } from 'claude-code'
 import { describe, expect, mock, test } from 'claude-code/testing'
 import type { Engine, MockClock } from 'claude-code/testing'
-import { MAX_ATTEMPTS, checkLinesOf, checkSummary, entryTaskId, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind } from '../hooks/logic'
+import { MAX_ATTEMPTS, checkLinesOf, checkSummary, entryTaskId, foldWorktree, headingTime, parseCatcherReply, projectOfAgentsDir, siblingRoots, taskIdOf, userKind, worktreeMain } from '../hooks/logic'
 
 const HOME = '/home/fake'
 const PROJECTS = `${HOME}/proj`
@@ -52,12 +52,17 @@ const DEFS = [
   `${PROJECTS}/shop/.claude/agents/spec-check.md`,
   `${HOME}/.claude/agents/mod-builder.md`,
 ]
+/** The repositories of the world: the folders a `.git` of their own makes a project. */
+const REPOS = [ROOT, `${PROJECTS}/shop`, `${PROJECTS}/front/shop`]
 
 type WorldOpts = { root?: string; links?: Record<string, string>; defs?: readonly string[]; git?: Record<string, string> }
 
 function world(on: On, o: WorldOpts = {}): World {
   const w: World = {
-    files: new Map([...DEFS, ...(o.defs ?? [])].map(p => [p, '---\nname: x\n---\n'])),
+    files: new Map([
+      ...[...DEFS, ...(o.defs ?? [])].map(p => [p, '---\nname: x\n---\n'] as const),
+      ...REPOS.map(p => [`${p}/.git/HEAD`, 'ref: refs/heads/main\n'] as const),
+    ]),
     links: new Map(Object.entries(o.links ?? {})),
     git: new Map(Object.entries(o.git ?? { [`${ROOT}/.claude/agents/karts-reviewer.md`]: '1a2b3c4' })),
     messages: [],
@@ -740,6 +745,15 @@ describe('which folder an agent\'s memory lives in', () => {
     expect(siblingRoots('/srv/x', '/home/fake')).toEqual(['/srv'])
   })
 
+  test('pure rule: the main checkout a .git file names, absolute or relative; other .git files name none', () => {
+    expect(worktreeMain('gitdir: /home/fake/p/karts/.git/worktrees/core2\n', '/home/fake/k150/core')).toBe('/home/fake/p/karts')
+    expect(worktreeMain('gitdir: ../../p/karts/.git/worktrees/core2\n', '/home/fake/k150/core')).toBe('/home/fake/p/karts')
+    expect(worktreeMain('gitdir: D:/work/karts/.git/worktrees/x\r\n', 'D:/work/k150')).toBe('D:/work/karts')
+    expect(worktreeMain('gitdir: ../.git/modules/lib\n', '/home/fake/p/karts/lib')).toBeNull()
+    expect(worktreeMain('gitdir: /srv/karts.git/worktrees/x\n', '/home/fake/k150')).toBeNull()
+    expect(worktreeMain('', '/home/fake/k150')).toBeNull()
+  })
+
   // a monorepo folder whose .claude is a link into the repository inside it (as knigomania/.claude → pricehub/.claude)
   const FRONT = `${PROJECTS}/front`
   const SHOPDEFS = [`${FRONT}/shop/.claude/agents/shop-reader.md`]
@@ -817,6 +831,69 @@ describe('which folder an agent\'s memory lives in', () => {
     await reply($, w)
     expect(journal(w, 'spec-check')).toContain('- задача: ревью диффа toolu_k')
     expect(journal(w, 'karts-spec-check')).toBe('')
+  })
+
+  /** Folders of the vault one call of `agent` from this world wrote to. */
+  const foldersAfterCall = async ($: Engine, w: World, agent: string): Promise<string[]> => {
+    await start($)
+    w.messages.push(owner('ревью'), said('Зову.', agentCall('toolu_c', agent, { text: 'PASS', agentId: 'c1' })), said('Ок.'))
+    await reply($, w)
+    w.messages.push(owner('дальше'), said('Иду.'))
+    await reply($, w)
+    return [...w.files.keys()].filter(k => k.startsWith(`${AGENTS}/`) && k.endsWith('-journal.md')).map(k => k.slice(AGENTS.length + 1).split('/')[0] ?? '')
+  }
+  const REVIEWER = '.claude/agents/karts-reviewer.md'
+  const linkedTo = (main: string, x: string): string => `gitdir: ${main}/.git/worktrees/${x}\n`
+
+  test('a copy of the repository without .git beside it is no other project', { options: OPTIONS }, async ($, on) => {
+    const w = world(on, { defs: [`${PROJECTS}/karts-check/${REVIEWER}`] })
+    expect(await foldersAfterCall($, w, 'karts-reviewer')).toEqual(['karts-reviewer'])
+  })
+
+  test('a session inside that copy writes to the repository\'s agent too', { options: OPTIONS }, async ($, on) => {
+    const copy = `${PROJECTS}/karts-check`
+    const w = world(on, { root: copy, defs: [`${copy}/${REVIEWER}`] })
+    expect(await foldersAfterCall($, w, 'karts-reviewer')).toEqual(['karts-reviewer'])
+  })
+
+  test('a worktree outside the repository, beside it, is no other project', { options: OPTIONS }, async ($, on) => {
+    const wt = `${PROJECTS}/karts-k31`
+    const w = world(on, { defs: [`${wt}/${REVIEWER}`] })
+    w.files.set(`${wt}/.git`, linkedTo(ROOT, 'karts-k31'))
+    expect(await foldersAfterCall($, w, 'karts-reviewer')).toEqual(['karts-reviewer'])
+  })
+
+  test('an agent only two outside worktrees hold yet is one agent of their repository', { options: OPTIONS }, async ($, on) => {
+    const [a, b] = [`${PROJECTS}/karts-a`, `${PROJECTS}/karts-b`]
+    const w = world(on, { root: a, defs: [`${a}/.claude/agents/karts-new.md`, `${b}/.claude/agents/karts-new.md`] })
+    w.files.set(`${a}/.git`, linkedTo(ROOT, 'karts-a'))
+    w.files.set(`${b}/.git`, linkedTo(ROOT, 'karts-b'))
+    expect(await foldersAfterCall($, w, 'karts-new')).toEqual(['karts-new'])
+  })
+
+  test('a session in an outside worktree, a folder inside it included: the main checkout\'s agent, project and definition', { options: OPTIONS }, async ($, on) => {
+    const wt = `${HOME}/k150/core`
+    const w = world(on, { root: `${wt}/packages/web`, defs: [`${wt}/${REVIEWER}`] })
+    w.files.set(`${wt}/.git`, linkedTo(ROOT, 'core2'))
+    expect(await foldersAfterCall($, w, 'karts-reviewer')).toEqual(['karts-reviewer'])
+    expect(journal(w, 'karts-reviewer')).toContain('· karts · сессия abcd1234')
+    expect(journal(w, 'karts-reviewer')).toContain('- определение: 1a2b3c4')
+    expect(w.files.get(`${AGENTS}/karts-reviewer.md`)).toContain(`\`~/proj/karts/${REVIEWER}\``)
+  })
+
+  test('a real collision still prefixes, a session in an outside worktree with its repository\'s name', { options: OPTIONS }, async ($, on) => {
+    const wt = `${HOME}/k150/core`
+    const w = world(on, { root: wt, defs: [`${wt}/.claude/agents/spec-check.md`] })
+    w.files.set(`${wt}/.git`, linkedTo(ROOT, 'core2'))
+    expect(await foldersAfterCall($, w, 'spec-check')).toEqual(['karts-spec-check'])
+  })
+
+  test('a neighbour that is a worktree of another repository is that other project', { options: OPTIONS }, async ($, on) => {
+    const wt = `${PROJECTS}/tiers-t1`
+    const w = world(on, { defs: [`${wt}/${REVIEWER}`] })
+    w.files.set(`${HOME}/src/tiers/.git/HEAD`, 'ref: refs/heads/main\n')
+    w.files.set(`${wt}/.git`, linkedTo(`${HOME}/src/tiers`, 'tiers-t1'))
+    expect(await foldersAfterCall($, w, 'karts-reviewer')).toEqual(['karts-karts-reviewer'])
   })
 })
 

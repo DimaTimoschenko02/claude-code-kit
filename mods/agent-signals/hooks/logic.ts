@@ -209,6 +209,24 @@ export const foldWorktree = (path: string): string =>
 export const projectOfAgentsDir = (realAgentsDir: string): string =>
   mainProject(toSlash(realAgentsDir).replace(/\/+$/, '').replace(/\/\.claude\/agents$/, ''))
 
+/**
+ * The main checkout a worktree's `.git` file names (`gitdir: <main>/.git/worktrees/<x>`; git may write it relative to
+ * the worktree); null for any other `.git` file (a submodule, a separate git dir, a worktree of a bare repository).
+ */
+export function worktreeMain(gitFile: string, worktree: string): string | null {
+  const target = /^gitdir:[ \t]*(.+?)[ \t]*$/m.exec(gitFile)?.[1]
+  if (target === undefined) return null
+  const main = /^(.*)\/\.git\/worktrees\/[^/]+\/?$/.exec(toSlash(target))?.[1]
+  if (main === undefined) return null
+  if (/^([A-Za-z]:)?\//.test(`${main}/`)) return main
+  const parts = toSlash(worktree).replace(/\/+$/, '').split('/')
+  for (const step of main.split('/')) {
+    if (step === '..') parts.pop()
+    else if (step !== '.' && step !== '') parts.push(step)
+  }
+  return parts.join('/')
+}
+
 /** The folders whose children may hold another project's `.claude/agents/`: each parent of the project up to the home folder. */
 export function siblingRoots(projectDir: string, home: string): string[] {
   const h = toSlash(home).replace(/\/+$/, '')

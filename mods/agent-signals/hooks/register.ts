@@ -57,6 +57,7 @@ import {
   settle,
   tildePath,
   toSlash,
+  worktreeMain,
 } from './logic'
 
 const IDLE: AgentSignalsRun = { startedAt: null, dirty: false, turnSeq: 0, reports: [] }
@@ -134,10 +135,45 @@ async function realOf($: EngineInterface, path: string): Promise<string> {
   return toSlash(st?.realPath ?? path)
 }
 
+/**
+ * The repository a folder with a `.git` of its own is a checkout of: itself, or the main checkout of a worktree, wherever
+ * on the disk it stands. Null for a folder without `.git` (a bare copy) and for a worktree whose main checkout is gone.
+ */
+async function repoOf($: EngineInterface, dir: string): Promise<string | null> {
+  const git = await $.fs.stat(`${dir}/.git`).catch(() => null)
+  if (git === null) return null
+  if (git.kind !== 'file') return dir
+  const main = worktreeMain(await $.fs.read(`${dir}/.git`).catch(() => ''), dir)
+  if (main === null) return dir
+  return (await $.fs.exists(`${main}/.git`)) ? realOf($, main) : null
+}
+
+/** The nearest checkout a path is in: its folder and its repository (`repoOf`); null outside any. */
+async function checkoutOf($: EngineInterface, path: string): Promise<{ dir: string; repo: string } | null> {
+  for (let dir = path; dir !== '/' && dir !== ''; dir = dirname(dir)) {
+    if (!(await $.fs.exists(`${dir}/.git`))) continue
+    const repo = await repoOf($, dir)
+    return repo === null ? null : { dir, repo }
+  }
+  return null
+}
+
+/** The session's project: its root; from a worktree, or a folder inside one, the main checkout. */
+async function sessionProject($: EngineInterface, root: string): Promise<string> {
+  const main = mainProject(root)
+  if (main !== root) return main
+  const at = await checkoutOf($, root)
+  return at === null || at.repo === at.dir ? root : at.repo
+}
+
 /** A definition's identity: its real file, a worktree's copy folded into the main checkout's file when that exists. */
 async function canonicalDef($: EngineInterface, path: string): Promise<string> {
   const real = await realOf($, path)
-  const main = foldWorktree(real)
+  let main = foldWorktree(real)
+  if (main === real) {
+    const at = await checkoutOf($, dirname(real))
+    if (at !== null) main = `${at.repo}${real.slice(at.dir.length)}`
+  }
   if (main === real) return real
   return (await $.fs.exists(main)) ? realOf($, main) : real
 }
@@ -145,22 +181,23 @@ async function canonicalDef($: EngineInterface, path: string): Promise<string> {
 /**
  * The definition of `name` this session sees (its project's, nearest first, then the user's); null when none.
  * One agent is one real file: a symlinked `.claude` and a worktree's copy are the main checkout's agent. Its folder
- * gets the project's prefix only when another project, or the user, defines the same name in a different real file;
- * the prefix is the project that holds the agents folder (a definition that is itself a link into a shared kit keeps
- * the project that links it).
+ * gets the project's prefix only when another repository, or the user, defines the same name in a different real file: a
+ * copy of a repository without `.git` is nobody's project, on either side of the pair. The prefix is the project that
+ * holds the agents folder (a definition that is itself a link into a shared kit keeps the project that links it).
  */
 async function resolveAgent($: EngineInterface, c: Config, name: string): Promise<AgentRef | null> {
   const hit = refs.get(name)
   if (hit !== undefined) return hit
-  const project = basename(mainProject(c.root))
+  const project = basename(await sessionProject($, c.root))
   let found: AgentRef | null = null
   for (const dir of projectChain(c.root, c.home)) {
     const def = `${dir}/.claude/agents/${name}.md`
     if (!(await $.fs.exists(def))) continue
     const real = await canonicalDef($, def)
-    const own = projectOfAgentsDir(await realOf($, `${dir}/.claude/agents`))
-    const collides = await definedElsewhere($, c, name, own, real)
-    found = { name, folder: folderFor(name, own, collides), project, definition: tildePath(real, c.home) }
+    const holder = projectOfAgentsDir(await realOf($, `${dir}/.claude/agents`))
+    const repo = await repoOf($, holder)
+    const collides = await definedElsewhere($, c, name, repo, real)
+    found = { name, folder: folderFor(name, repo ?? holder, collides), project, definition: tildePath(real, c.home) }
     break
   }
   if (found === null) {
@@ -171,16 +208,22 @@ async function resolveAgent($: EngineInterface, c: Config, name: string): Promis
   return found
 }
 
-/** Another real file defines `name`: the user's own, or another project's beside this one or beside any of its parents. */
-async function definedElsewhere($: EngineInterface, c: Config, name: string, projectDir: string, real: string): Promise<boolean> {
+/**
+ * Another real file defines `name`: the user's own, or another repository's beside this one or beside any of its parents.
+ * A neighbour counts by the folder that really holds its `.claude/agents`: a repository, and not this one's worktree.
+ */
+async function definedElsewhere($: EngineInterface, c: Config, name: string, repo: string | null, real: string): Promise<boolean> {
   const user = `${c.home}/.claude/agents/${name}.md`
   if ((await $.fs.exists(user)) && (await canonicalDef($, user)) !== real) return true
-  for (const parent of siblingRoots(projectDir, c.home)) {
+  if (repo === null) return false
+  for (const parent of siblingRoots(repo, c.home)) {
     const entries = await $.fs.list(parent).catch(() => [])
     for (const e of entries) {
       if ((e.kind === 'file' && !e.isLink) || e.name.startsWith('.')) continue
       const def = `${parent}/${e.name}/.claude/agents/${name}.md`
       if (!(await $.fs.exists(def))) continue
+      const other = await repoOf($, projectOfAgentsDir(await realOf($, `${parent}/${e.name}/.claude/agents`)))
+      if (other === null || other === repo) continue
       if ((await canonicalDef($, def)) !== real) return true
     }
   }
