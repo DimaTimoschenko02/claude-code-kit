@@ -14,7 +14,11 @@ node ~/claude-code-kit/codex-roles/codex-roles [--root <project>] [--check]
   (parent of `git rev-parse --git-common-dir`).
 - **Preamble** comes from the agent's frontmatter: `tools` (no Write/Edit and no `memory` → read-only),
   `disallowedTools`, `skills` (read each `SKILL.md` first), `model` / `effort` (recorded in the header).
-- **Model**: every role runs Sol, the newest visible `gpt-<version>-sol` in the catalog Codex keeps in
+- **Model**: roles default to Sol with high effort. Set individual defaults in
+  `.claude/agent-routes.json` under `routing.codexRoles`, keyed by role name, e.g.
+  `{"reader":{"model":"sol","effort":"low"}}`. Allowed families are sol and astra.
+  Effort accepts low, medium, high or xhigh. Invalid routes and explicit families with no known model
+  leave that role untouched and fail the run. The converter takes the newest visible member in the catalog Codex keeps in
   `$CODEX_HOME/models_cache.json` (default `~/.codex`). The family is the rule, the version is never pinned: a new
   release makes the roles `stale` and the next run moves them. A role never moves back — a machine whose catalog lags
   or is missing keeps the newer slug. No catalog and no earlier model → no `model` line (Codex runs the parent's).
@@ -23,8 +27,9 @@ node ~/claude-code-kit/codex-roles/codex-roles [--root <project>] [--check]
 - **Extras per role**: `<root>/.codex/roles.d/<name>.pre.md` and `.post.md`, placeholders `{ROOT}` and `{MAIN}`.
 - **Ours vs foreign**: a toml whose first line is `# Converted from …/.claude/agents/<file>.md` is ours and gets
   rewritten, whatever path prefix an older build wrote. A toml without that header is never written or deleted.
-  An orphan (our header, source `.md` gone) is listed by `--check` and deleted on write. The converter never writes
-  TOML tables, so a file of ours that has one (`[features]` with `shell_tool = false`, `[skills]`…) carries
+  An orphan (our header, source `.md` gone) is listed by `--check` and deleted on write. Store native tool restrictions in
+  `.codex/roles.d/<name>.tables.toml` to append them on every rebuild. Existing tables must match the
+  suffix exactly. Otherwise a file of ours that has one (`[features]` with `shell_tool = false`, `[skills]`…) carries
   hand-added hard gates: it is skipped, never rewritten or deleted, and the run exits 1 naming the tables.
 - **Path lint**: `X:X:`, `X:\` and, on Windows, a backticked macOS or Linux home path fail the role; it is not
   written.
