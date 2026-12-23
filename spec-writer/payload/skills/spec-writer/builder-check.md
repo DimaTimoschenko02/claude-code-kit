@@ -22,4 +22,7 @@ the owner to read. An untested input that matters goes into «Where it bites» w
 dropped without comment.
 
 The check is done when its second run on the fixed spec returns nothing new of the first two kinds or a broken rule.
+Fixes of the last blockers count as a changed spec too: give them the short re-check of the changed sections before the
+coder starts. Nine re-checks out of ten found a new blocker, usually where a fix met a section nobody edited, and a
+spec handed over right after its fixes carries that one into the code.
 The owner sees the spec after that, with the list of your calls — not before.

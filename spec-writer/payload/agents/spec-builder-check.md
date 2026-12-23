@@ -36,6 +36,10 @@ Report five things, in the spec's own language:
 3. **Inputs nobody tests** — at most five inputs or states the spec implies (from the data shape, existing callers,
    neighbouring features, what a re-run or a partial failure leaves behind) that no acceptance line and no «where it
    bites» line pins with a test. Name the input and what a reasonable user would expect to happen.
+   A check that guards an automatic or money action is read together with everyone who writes what it reads: `git grep`
+   the writers of each input (a setting, a mapping, a discount, a draft) and name the lock both sides take. A writer
+   under another lock, or a worker that goes on after losing its own, is a `блокер`: three specs passed as clean here and
+   review found that race in the finished code.
 
 4. **Asks read narrower than their words** — when the task card quotes the requester's asks (the spec's «Outcome»
    names their ids), open the card and set each quote beside what the spec builds. A spec that serves a narrower or
