@@ -1,9 +1,7 @@
-"""skill-gate-guard.sh — when a compaction resets a loaded skill.
+"""Skill-gate behavior after compaction, against either engine.
 
-After a compaction Claude Code re-attaches every invoked skill's text (attachment `invoked_skills`, cut at 20 000
-chars). The gate counted every compaction as a reset and bounced the first governed write after it: 31 times in 4
-sessions, 06–11.10, each time the session re-loaded a skill that was still in context and resent the write.
 Run from the kit root: python3 -B -m unittest discover -s instructions-tuning/test
+Repeat with SKILL_GATE_IMPL=node for the Node engine.
 """
 import json
 import os
@@ -18,6 +16,7 @@ HOOKS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", "payload"
 GATE_CMD = (["node", os.path.join(HOOKS, "skill-gate-guard.mjs")] if os.environ.get("SKILL_GATE_IMPL") == "node"
             else [shutil.which("bash") or "bash", os.path.join(HOOKS, "skill-gate-guard.sh")])
 SID = "s-1"
+SKILL_CUT_MARKER = "[... skill content truncated for compaction; use Read on the skill path if you need the full text]"
 
 
 def entry(ts, **kw):
@@ -30,7 +29,8 @@ def compact(ts):
 
 def skills(ts, *named):
     return entry(ts, type="attachment",
-                 attachment={"type": "invoked_skills", "skills": [{"name": n, "content": "x" * size} for n, size in named]})
+                 attachment={"type": "invoked_skills", "skills": [{"name": name, "content": content}
+                                                                  for name, content in named]})
 
 
 class Gate(unittest.TestCase):
@@ -94,25 +94,49 @@ class Gate(unittest.TestCase):
         self.assertEqual(self.run_gate([compact("2026-10-11T12:00:00.000Z")], ["2026-10-11T11:00:00.000Z"], bom=True), 2)
 
     def test_reattached_whole_after_compaction_passes(self):
-        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", 1083))]
-        self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 0)
+        for size in (1083, 21950, 43000):
+            with self.subTest(size=size):
+                lines = [compact("2026-10-11T12:00:00.000Z"),
+                         skills("2026-10-11T12:00:00.000Z", ("vault-write", "x" * size))]
+                self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 0)
 
     def test_reattached_under_scoped_name_passes(self):
         lines = [compact("2026-10-11T12:00:00.000Z"),
-                 skills("2026-10-11T12:00:00.000Z", ("pricehub:vault-write", 1092))]
+                 skills("2026-10-11T12:00:00.000Z", ("pricehub:task", "x" * 21950))]
+        self.assertEqual(self.run_gate(lines, [], gates=[{"path_prefix": "brain/", "skill": "task"}]), 0)
+
+    def test_reattached_text_ending_in_the_cut_marker_resets(self):
+        # The 2.1.341 transcript suffix is verbatim. The preceding skill text is redacted.
+        suffix = "\n\n" + SKILL_CUT_MARKER
+        for size in (20000, 1000):
+            with self.subTest(size=size):
+                content = "x" * (size - len(suffix)) + suffix
+                lines = [compact("2026-10-11T12:00:00.000Z"),
+                         skills("2026-10-11T12:00:00.000Z", ("vault-write", content))]
+                self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 2)
+
+    def test_reattached_text_quoting_the_cut_marker_passes(self):
+        content = "From an older transcript:\n\n" + SKILL_CUT_MARKER + "\n\n" + "x" * 21950
+        lines = [compact("2026-10-11T12:00:00.000Z"),
+                 skills("2026-10-11T12:00:00.000Z", ("vault-write", content))]
         self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 0)
 
-    def test_reattached_cut_at_the_limit_resets(self):
-        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", 20000))]
-        self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 2)
+    def test_reattached_skill_without_text_does_not_count(self):
+        for fields in ({}, {"content": ""}, {"content": None}, {"content": 42}):
+            with self.subTest(fields=fields):
+                lines = [compact("2026-10-11T12:00:00.000Z"),
+                         entry("2026-10-11T12:00:00.000Z", type="attachment", attachment={
+                             "type": "invoked_skills", "skills": [{"name": "vault-write", **fields}],
+                         })]
+                self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 2)
 
     def test_attachment_from_an_earlier_compaction_does_not_count(self):
-        lines = [compact("2026-10-11T11:30:00.000Z"), skills("2026-10-11T11:30:00.000Z", ("vault-write", 1083)),
+        lines = [compact("2026-10-11T11:30:00.000Z"), skills("2026-10-11T11:30:00.000Z", ("vault-write", "x" * 1083)),
                  compact("2026-10-11T12:00:00.000Z")]
         self.assertEqual(self.run_gate(lines, ["2026-10-11T11:00:00.000Z"]), 2)
 
     def test_subagent_does_not_inherit_the_main_attachment(self):
-        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", 1083))]
+        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", "x" * 1083))]
         self.assertEqual(self.run_gate(lines, [], agent_id="a-1"), 2)
 
 
@@ -170,7 +194,7 @@ class Gate(unittest.TestCase):
                                        agent_invocations=["2026-10-11T11:00:00.000Z"]), 2)
 
     def test_subagent_own_reattachment_passes(self):
-        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", 1083))]
+        lines = [compact("2026-10-11T12:00:00.000Z"), skills("2026-10-11T12:00:00.000Z", ("vault-write", "x" * 1083))]
         self.assertEqual(self.run_gate([], [], agent_id="a-1", agent_lines=lines,
                                        agent_invocations=["2026-10-11T11:00:00.000Z"]), 0)
 

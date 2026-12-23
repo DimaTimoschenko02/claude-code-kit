@@ -73,8 +73,8 @@ A self-contained, installable package pairing the **instructions-tuning skill** 
 with a **determinism hook, skill-gate**, that makes the agent actually invoke that skill
 before editing a governed file (CLAUDE.md, a SKILL.md, a convention…). Which paths require
 which skill is a per-project `skill-gate.config.json` map — the hook is generic and can
-gate any skill, not just `instructions-tuning`. Keyed to the context-reset boundary
-(one invocation per session / `/compact` window). Its own `README.md` / `install.sh` /
+gate any skill, not just `instructions-tuning`. A skill stays loaded when Claude Code
+re-attaches its full text after `/compact`. Its own `README.md` / `install.sh` /
 `VERSION`. See [`instructions-tuning/README.md`](instructions-tuning/README.md).
 
 ### spec-writer (`spec-writer/`)

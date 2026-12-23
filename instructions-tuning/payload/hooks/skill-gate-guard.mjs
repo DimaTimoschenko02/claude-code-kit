@@ -138,6 +138,7 @@ function subagentTranscript(payload, transcript, aid) {
 const COMPACT_ANY = Buffer.from('isCompactSummary');
 const COMPACT_TRUE = Buffer.from('"isCompactSummary":true');
 const INVOKED_SKILLS = Buffer.from('"type":"invoked_skills"');
+const SKILL_CUT_MARKER = '[... skill content truncated for compaction; use Read on the skill path if you need the full text]';
 const TIMESTAMP = Buffer.from('"timestamp"');
 const CHUNK = 1 << 20;
 
@@ -206,7 +207,11 @@ function scanTranscript(path) {
   let restored = [];
   if (compactLine && skillsLine && skillsLine > compactLine) {
     const skills = parse(skillsText)?.attachment?.skills;
-    if (Array.isArray(skills)) restored = skills.filter((s) => String(s?.content ?? '').length < 20000).map((s) => String(s.name));
+    if (Array.isArray(skills)) {
+      restored = skills
+        .filter((s) => typeof s?.content === 'string' && s.content !== '' && !s.content.endsWith(SKILL_CUT_MARKER))
+        .map((s) => String(s.name));
+    }
   }
   return { boundary: compactTs || firstTs, restored };
 }

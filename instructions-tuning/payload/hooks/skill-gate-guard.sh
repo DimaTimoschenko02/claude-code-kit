@@ -140,11 +140,9 @@ fi
 # recorded as a type:user entry with isCompactSummary:true; otherwise the earliest
 # transcript timestamp is the session start.
 #
-# After a compaction Claude Code re-attaches the text of every skill invoked in the session (attachment
-# `invoked_skills`, each cut at 20 000 chars). A skill re-attached whole is still in context, so that compaction did not
-# reset it — denying it only made the session re-load the skill and resend the write (31 bounces in 4 sessions,
-# 06–11.10). Only the attachment that follows the last compact summary in file order counts (both carry the same
-# second). A subagent's own compaction re-attaches its skills in its own file, which `transcript` points at by now.
+# After compaction Claude Code re-attaches skill text in `invoked_skills`. Nonempty text without the trailing
+# truncation marker keeps the skill loaded. Only the attachment that follows the last compact summary in file order
+# counts (both carry the same second). A subagent's attachment is in its own transcript.
 #
 # Both come from one grep over the transcript and one jq over its hits (it was three grep pipelines and two jq: ten
 # process starts, 0.3–0.9 s each on Windows).
@@ -159,7 +157,10 @@ if [ -n "$transcript" ] && [ -f "$transcript" ]; then
         else . end
       | if ($h.l | contains("\"type\":\"invoked_skills\"")) then .s = $n | .sl = $h.l else . end)
     | (if .c > 0 and .s > .c then
-         [(.sl | fromjson? // {}) | .attachment.skills[]? | select((.content // "" | length) < 20000) | .name | tostring] | join("\n")
+         [(.sl | fromjson? // {}) | .attachment.skills[]?
+          | select(.content | strings | . != "" and
+              (endswith("[... skill content truncated for compaction; use Read on the skill path if you need the full text]") | not))
+          | .name | tostring] | join("\n")
        else "" end) as $r
     | @sh "boundary=\(.b // "" | tostring) restored=\($r)"' 2>/dev/null)" 2>/dev/null
   # Session start = first entry with a TOP-LEVEL .timestamp. Don't grep for the

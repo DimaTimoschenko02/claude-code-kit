@@ -41,11 +41,12 @@ then rationalizes the skip ("the skill is already loaded"). Advisory prose doesn
 hold under that pressure. Per the skill's own matrix this is a *determinism failure*
 → the right form is a hook, not stronger wording. skill-gate is that hook.
 
-It is keyed to the **context-reset boundary**, not per-edit: a skill's text persists
-across turns, so one invocation per window is enough — but `/compact` summarizes the
-skill text out of context, so a pre-compact invocation no longer counts and the gate
-asks for a fresh one. (Per-turn enforcement is both overkill and unworkable — tool
-results are recorded as user turns, so a "last user message" boundary would drift.)
+The gate uses the **context-reset boundary** because a skill's text persists across
+turns. After `/compact`, a skill stays loaded if the latest `invoked_skills`
+attachment after the compact summary contains nonempty skill text without Claude
+Code's truncation marker at the end. A marker quoted inside the text is fine.
+If the text is absent, empty, or ends with the marker, the gate needs a fresh
+invocation.
 
 ## Requirements
 
