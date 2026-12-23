@@ -2,6 +2,8 @@
 # CI shares a host: bounded memory without swap keeps its OOM inside CI; CPU limits leave room for production.
 # Only named volumes: registration, self-updates, tool caches and workspaces survive rebuilds.
 # Chromium renderer buffers need shm_size above Docker's 64 MB default.
+# A stopped runner closes its GitHub session only when it traps the signal itself and has time to; killed, it gets
+# no job for minutes («A session for this runner already exists»).
 # A test DB shares loopback with opted-in runners; durability is wasted on disposable test data.
 {
   "name": "pgvector-ci",
@@ -52,8 +54,11 @@
         "RUNNER_TOKEN": "${RUNNER_TOKEN:-}",
         "RUNNER_REPO_URL": "https://github.com/example-owner/pgvector",
         "RUNNER_NAME": "pgvector-ci",
-        "RUNNER_LABELS": "pgvector"
+        "RUNNER_LABELS": "pgvector",
+        "RUNNER_MANUALLY_TRAP_SIG": "1"
       },
+      "stop_signal": "SIGINT",
+      "stop_grace_period": "1m",
       "volumes": [
         "runner:/home/runner"
       ],

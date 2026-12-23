@@ -61,8 +61,10 @@ this is not a production database. Multiple DB-enabled runners share it: coordin
   leaking it. Restart needs no token; registration only runs while `.runner` is absent. The entrypoint
   unsets `RUNNER_TOKEN` before jobs. Compose still retains its container environment: Docker admin is trusted.
 - Install fetches **all pages**, refuses if **any repository runner** is busy, then creates the directory
-  (mode 700), copies the three files and runs Compose with `--build --wait`. This is a point-in-time
-  busy check: avoid queueing work during maintenance. Failures stop the sequence; no automatic rollback.
+  (mode 700), copies the three files, builds the images, checks for busy runners again, stops the
+  runners and starts everything with `--wait`. Runners stop first and by SIGINT, so each closes its
+  GitHub session; a killed one gets no job for minutes. This is a point-in-time busy check: avoid
+  queueing work during maintenance. Failures stop the sequence; no automatic rollback.
 - **Docker-based actions (e.g. `appleboy/ssh-action`) and `services:` containers do not work.**
   Deploy with plain `ssh`/`scp`: provide a verified host public key through a temporary `known_hosts`,
   use `HostKeyAlias`, `UserKnownHostsFile` and `StrictHostKeyChecking=yes`,

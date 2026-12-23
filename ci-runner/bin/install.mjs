@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { check, load } from './render.mjs';
-import { validateHost } from './validate.mjs';
+import { serviceName, validateHost } from './validate.mjs';
 
 const FILES = ['compose.yaml', 'Dockerfile', 'entrypoint.sh'];
 const quote = (value) => `'${value.replaceAll("'", "'\\''")}'`;
@@ -29,6 +29,7 @@ function assertIdle(buffer) {
 
 function commands(config, host) {
   const endpoint = `repos/${config.repo}/actions/runners`;
+  const services = config.runners.map((runner, index) => serviceName(runner, index, config.runners)).join(' ');
   return {
     listing: ['api', '--paginate', '--slurp', endpoint],
     mkdir: [host, `install -d -m 700 -- ${quote(config.dir)}`],
@@ -36,7 +37,10 @@ function commands(config, host) {
     // Relative sources + cwd also avoid scp treating a Windows drive letter as a remote hostname.
     copy: ['-O', '--', ...FILES.map((file) => `./${file}`), `${host}:${quote(`${config.dir}/`)}`],
     token: ['api', '-X', 'POST', `${endpoint}/registration-token`, '--jq', '.token'],
-    start: [host, `cd ${quote(config.dir)} && RUNNER_TOKEN=$(cat) docker compose up -d --build --wait && docker compose ps`],
+    build: [host, `cd ${quote(config.dir)} && RUNNER_TOKEN= docker compose build`],
+    // Runners stop before anything else: one that lives in its Postgres's network cannot close its GitHub session once
+    // Compose has recreated Postgres, and then gets no job for minutes.
+    start: [host, `cd ${quote(config.dir)} && export RUNNER_TOKEN=$(cat) && docker compose stop ${services} && docker compose up -d --wait && docker compose ps`],
   };
 }
 
@@ -51,6 +55,8 @@ export function install(root, { dryRun = false, env = process.env, run = execute
   assertIdle(run('gh', plan.listing));
   run('ssh', plan.mkdir);
   run('scp', plan.copy, { cwd: directory });
+  run('ssh', plan.build, { stdio: 'ignore' });
+  assertIdle(run('gh', plan.listing)); // a job may have started while the images were building
   register(plan, run);
 }
 
@@ -58,6 +64,8 @@ function printPlan(plan, directory, print) {
   print(`${display('gh', plan.listing)} # refuse if ANY repository runner is busy (all pages)`);
   print(display('ssh', plan.mkdir));
   print(`(cd ${quote(directory.replaceAll('\\', '/'))} && ${display('scp', plan.copy)})`);
+  print(display('ssh', plan.build));
+  print(`${display('gh', plan.listing)} # again: a job may have started during the build`);
   print(`${display('gh', plan.token)} | ${display('ssh', plan.start)}`);
 }
 

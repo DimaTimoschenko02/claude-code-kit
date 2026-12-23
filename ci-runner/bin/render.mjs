@@ -46,7 +46,8 @@ export function compose(config) {
     services[name] = {
       build: '.', ...(runner.testDb ? { network_mode: 'service:postgres', depends_on: ['postgres'] } : {}),
       environment: { RUNNER_TOKEN: '${RUNNER_TOKEN:-}', RUNNER_REPO_URL: `https://github.com/${config.repo}`,
-        RUNNER_NAME: runner.name, RUNNER_LABELS: runner.labels.join(',') },
+        RUNNER_NAME: runner.name, RUNNER_LABELS: runner.labels.join(','), RUNNER_MANUALLY_TRAP_SIG: '1' },
+      stop_signal: 'SIGINT', stop_grace_period: '1m',
       volumes: [`${name}:/home/runner`], ...limits(runner.limits), restart: 'unless-stopped', logging: LOGGING,
     };
     volumes[name] = {};
@@ -70,6 +71,8 @@ export function outputs(config) {
   const reasons = '# CI shares a host: bounded memory without swap keeps its OOM inside CI; CPU limits leave room for production.\n'
     + '# Only named volumes: registration, self-updates, tool caches and workspaces survive rebuilds.\n'
     + '# Chromium renderer buffers need shm_size above Docker\'s 64 MB default.\n'
+    + '# A stopped runner closes its GitHub session only when it traps the signal itself and has time to; killed, it gets\n'
+    + '# no job for minutes («A session for this runner already exists»).\n'
     + '# A test DB shares loopback with opted-in runners; durability is wasted on disposable test data.\n';
   return {
     'compose.yaml': HEADER + reasons + JSON.stringify(compose(config), null, 2) + '\n',

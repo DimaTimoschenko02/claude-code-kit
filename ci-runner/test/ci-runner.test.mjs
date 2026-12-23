@@ -48,6 +48,7 @@ for (const name of ['playwright', 'two-runners']) {
     render(p.root);
     const expected = JSON.parse(read(join(FIXTURES, 'references', name), 'compose.semantic.json'));
     for (const key of Object.keys(expected.volumes)) expected.volumes[key] ??= {};
+    addGracefulStop(expected);
     if (name === 'two-runners') upgradeTwoRunnerCompose(expected, p.config);
     assert.deepEqual(yaml(read(p.directory, 'compose.yaml')), expected);
   });
@@ -61,6 +62,14 @@ for (const name of ['playwright', 'two-runners']) {
     assert.deepEqual(imageSemantics(read(p.directory, 'Dockerfile')), expected);
   });
 
+}
+
+function addGracefulStop(expected) {
+  for (const [name, service] of Object.entries(expected.services)) {
+    if (name === 'postgres') continue;
+    service.environment.RUNNER_MANUALLY_TRAP_SIG = '1';
+    Object.assign(service, { stop_signal: 'SIGINT', stop_grace_period: '1m' });
+  }
 }
 
 function upgradeTwoRunnerCompose(expected, config) {
@@ -237,7 +246,7 @@ test('install --dry-run prints only the plan, works without PATH, and honors CI_
   assert.match(result.stdout, /scp '-O' '--'/);
   assert.match(result.stdout, /ci@replacement\.example\.invalid/);
   assert.match(result.stdout, /registration-token.*\| ssh/);
-  assert.match(result.stdout, /RUNNER_TOKEN=\$\(cat\) docker compose up -d --build --wait/);
+  assert.match(result.stdout, /export RUNNER_TOKEN=\$\(cat\) && docker compose stop runner.* && docker compose up -d --wait/);
   assert.ok(!result.stdout.includes('NEVER_PRINT_THIS_VALUE'));
   assert.ok(!result.stdout.includes(p.config.host));
   assert.deepEqual(FILES.map((file) => read(p.directory, file)), before);
@@ -262,6 +271,19 @@ test('install refuses busy runners on later pages, even names omitted from confi
   assert.equal(fake.calls.length, 1);
 });
 
+test('install stops no runner when a job started while the images were building', (t) => {
+  const p = project(t, 'two-runners'); render(p.root);
+  const fake = fakeExecution(); let listings = 0;
+  const run = (command, args, options) => {
+    if (args.includes('--slurp') && ++listings === 2) return Buffer.from('[{"runners":[{"name":"late","busy":true}]}]');
+    return fake.run(command, args, options);
+  };
+  assert.throws(() => install(p.root, { run }), /busy runners: late/);
+  assert.deepEqual(fake.calls.map((c) => c.command), ['gh', 'ssh', 'scp', 'ssh']);
+  const plan = spawnSync(process.execPath, [CLI, 'install', p.root, '--dry-run'], { encoding: 'utf8' }).stdout;
+  assert.match(plan, /docker compose stop runner runner-light &&/, 'every runner, and only the runners');
+});
+
 test('install fails closed on invalid/incomplete API replies and dirty files', (t) => {
   const p = project(t); render(p.root);
   for (const response of ['oops', '{}', '[]', '[{}]', '[{"runners":[null]}]', '[{"runners":[{"name":"a"}]}]']) {
@@ -278,12 +300,13 @@ test('install uses safe local arguments and remote directory quoting; token is o
   p.config.dir = '/opt/ci runner space'; p.save(); render(p.root);
   const fake = fakeExecution();
   install(p.root, { run: fake.run, env: { CI_RUNNER_HOST: 'ci@override.invalid' } });
-  assert.deepEqual(fake.calls.map((c) => c.command), ['gh', 'ssh', 'scp', 'gh', 'ssh']);
+  assert.deepEqual(fake.calls.map((c) => c.command), ['gh', 'ssh', 'scp', 'ssh', 'gh', 'gh', 'ssh']);
   assert.equal(fake.calls[1].args[1], "install -d -m 700 -- '/opt/ci runner space'");
   assert.ok(fake.calls[2].args.includes('./compose.yaml'));
   assert.equal(fake.calls[2].options.cwd, p.directory);
   assert.equal(fake.calls[2].args.at(-1), "ci@override.invalid:'/opt/ci runner space/'");
-  assert.match(fake.calls.at(-1).args[1], /^cd '\/opt\/ci runner space' && RUNNER_TOKEN=\$\(cat\)/);
+  assert.match(fake.calls[3].args[1], /^cd '\/opt\/ci runner space' && RUNNER_TOKEN= docker compose build$/);
+  assert.match(fake.calls.at(-1).args[1], /^cd '\/opt\/ci runner space' && export RUNNER_TOKEN=\$\(cat\) && docker compose stop /);
   assert.equal(fake.calls.at(-1).input, 'FAKE_REGISTRATION_TOKEN');
   assert.deepEqual(fake.calls.at(-1).options.stdio, ['pipe', 'ignore', 'ignore']);
   assert.ok(!JSON.stringify(fake.calls.map((c) => c.args)).includes('FAKE_REGISTRATION_TOKEN'));
@@ -302,19 +325,19 @@ test('install normalizes a native Windows gh CRLF token before passing it over S
 
 test('install stops after every failing subprocess, rejects empty tokens, and clears tokens after SSH failure', (t) => {
   const p = project(t); render(p.root);
-  for (let failure = 0; failure < 5; failure++) {
+  for (let failure = 0; failure < 7; failure++) {
     const fake = fakeExecution(); let count = 0;
     assert.throws(() => install(p.root, { run: (...args) => {
       if (count++ === failure) throw new Error('simulated failure');
       return fake.run(...args);
     } }), /simulated failure/);
     assert.equal(count, failure + 1);
-    if (failure === 4) assert.ok(fake.token.every((byte) => byte === 0));
+    if (failure === 6) assert.ok(fake.token.every((byte) => byte === 0));
   }
   for (const token of ['', 'bad\nresponse', 'null\n']) {
     const fake = fakeExecution();
     assert.throws(() => install(p.root, { run: (...args) => args[1].includes('POST') ? Buffer.from(token) : fake.run(...args) }), /invalid registration/);
-    assert.equal(fake.calls.length, 3, 'no final SSH');
+    assert.equal(fake.calls.length, 5, 'no final SSH');
   }
 });
 
