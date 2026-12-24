@@ -64,6 +64,10 @@ test('Codex: the same', async () => {
   assert.deepEqual((await pairsFromCodex(file, { keepOrphans: true })).pairs.map((p) => p.user), WORDS);
   assert.deepEqual((await extractAny(file)).userTurns.map((t) => t.text), WORDS);
   assert.deepEqual(codexSessions(project).map((m) => m.userTurns), [2]);
+  const edit = { timestamp: at(2), type: 'event_msg', payload: { type: 'item_completed', item: { type: 'FileChange', id: 'e', changes: {} } } };
+  const silent = write('silent.jsonl', [item(1, 'UserMessage', WORDS[0]), edit, item(2, 'AgentMessage', 'Fixed. Ship it?'), item(3, 'UserMessage', 'ci-watch: green'), item(5, 'UserMessage', WORDS[1])]);
+  const [last] = (await pairsFromCodex(silent)).pairs;
+  assert.deepEqual([last.agent, last.user, last.edits], ['Fixed. Ship it?', WORDS[1], 1]);
   const woken = write('woken.jsonl', [{ timestamp: at(0), type: 'session_meta', payload: { id: 'cy', cwd: project, timestamp: at(0), originator: 'codex_cli_rs' } },
     item(1, 'UserMessage', 'Task 7: fix the build'), item(2, 'AgentMessage', 'Fixed.'), item(3, 'UserMessage', WORDS[1])]);
   const facts = await extractAny(woken);
@@ -80,5 +84,5 @@ test('without the file nothing is judged by its text; a file without isToolTyped
   assert.throws(() => ask(write('empty.mjs', [{}])), /isToolTyped/);
   const lost = path.join(HOME, 'lost'), link = path.join(HOME, 'link');
   fs.mkdirSync(lost); fs.symlinkSync(lost, link, 'junction'); fs.rmdirSync(lost);   // a junction needs no rights on Windows
-  assert.throws(() => ask(link), /ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_DIR_IMPORT|ENOENT/);
+  assert.throws(() => ask(link), (e) => e.stderr.includes(`Error: ${link}: `));
 });

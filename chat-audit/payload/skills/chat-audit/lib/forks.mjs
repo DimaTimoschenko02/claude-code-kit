@@ -319,7 +319,7 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
   const stats = { session, file, bytes: logBytes(file), started: null, inWindow: false, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
-  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
+  let finals = [], comments = [], prevSaid = '', lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
   const pendingAsk = new Map();
   for await (const line of logLines(file)) {
     if (line.length < 40) continue;
@@ -360,10 +360,14 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
       (it.phase === 'final_answer' ? finals : comments).push(t);
     } else if (it.type === 'UserMessage') {
       const userText = (it.content || []).filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n').replace(SYS_REMINDER, '').trim();
-      const agentText = finals.length ? finals.join('\n') : comments.join('\n');
+      const said = finals.length ? finals.join('\n') : comments.join('\n');
+      finals = []; comments = [];
+      // a prompt of the user's program: the user's next turn still answers the work before it, and the reply if no other came
+      if (isToolTyped(userText)) { prevSaid = said || prevSaid; continue; }
+      const agentText = said || prevSaid;
       const acted = edits > 0;
-      finals = []; comments = []; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
-      if (!userText || early || isToolTyped(userText)) continue;
+      prevSaid = ''; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
+      if (!userText || early) continue;
       stats.humanTurns++; stats.convChars += userText.length;
       if (!agentText) { stats.pairsNoAgent++; if (!keepOrphans) continue; }
       const tags = markPair({ agentText, userText, acted });
