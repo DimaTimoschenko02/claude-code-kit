@@ -11,6 +11,7 @@
 // Usage:
 //   node statements.mjs --scope <name> [--config scopes.json] [--since 2026-10-30] [--pr-since 2026-09-01] --out statements.jsonl
 //        [--repo owner/repo] [--cards <dir of task cards>]     (defaults: the scope's "repos" and "cards", see forks.mjs)
+//   --since is the time of the chat turn, whenever its session was opened; cards carry no dates and come whole
 import fs from 'node:fs';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
@@ -29,12 +30,12 @@ async function chatStatements(scopeDef, sinceMs, emit) {
   const seen = new Set();
   let n = 0;
   for (const file of claudeFiles(scopeDef, sinceMs).sort()) {
-    const { pairs } = await pairsFromClaude(file, { seen, project: scope, keepOrphans: true });
+    const { pairs } = await pairsFromClaude(file, { seen, project: scope, keepOrphans: true, sinceMs });
     for (const p of pairs) { if (p.kind === 'brief') continue; emit(fromPair(p)); n++; }   // an agent's brief, not the user
   }
   for (const { file, launch } of codexFiles(scopeDef, sinceMs)) {
     if (launch.by === 'agent') continue;   // a prompt delegated by another session, not the user
-    const { pairs } = await pairsFromCodex(file, { project: scope, keepOrphans: true });
+    const { pairs } = await pairsFromCodex(file, { project: scope, keepOrphans: true, sinceMs });
     for (const p of pairs) { emit(fromPair(p)); n++; }
   }
   return n;

@@ -161,6 +161,10 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.16.2** (2026-12-24) — `--since` of `statements.mjs` and `forks.mjs` is the time of the user's turn. Both picked
+  sessions by their start, so a chat opened before the window lost every turn made inside it. Now a session is opened if
+  its log was written to inside the window, earlier turns are read only as context, and the summary counts the window
+  alone. `discover.selectSessions` still picks whole sessions by their start: there the session is the unit.
 - **1.16.1** (2026-12-24) — a late name still marks an agent's run in a terminal session. 1.16.0 took every name that
   comes after the first prompt for a title, but some `claude --bg` runs are named late, so their briefs read as the
   user's words. The order of the records now decides only outside `cli`.
