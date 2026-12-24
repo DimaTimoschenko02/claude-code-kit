@@ -18,7 +18,7 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
-import { pairsFromClaude, pairsFromCodex, claudeFiles, codexFiles, loadScope } from './forks.mjs';
+import { pairsFromClaude, pairsFromCodex, claudeFiles, codexFiles, loadScope, sinceTime } from './forks.mjs';
 
 const CAP = 2000;
 const cut = (s, cap = CAP) => { const t = scrub(String(s || '').trim()); return t.length > cap ? t.slice(0, cap) + ` […+${t.length - cap}]` : t; };
@@ -134,10 +134,11 @@ export function cardStatements(file, project) {
 export async function run({ scopeDef, since, prSince, out, repos, cards }) {
   const skip = scopeDef.cardsSkip ?? null;
   const scope = scopeDef.name;
+  const sinceMs = sinceTime(since);
   fs.writeFileSync(out, '');
   const counts = {};
   const emit = (s) => { counts[s.source] = (counts[s.source] || 0) + 1; fs.appendFileSync(out, JSON.stringify(s) + '\n'); };
-  await chatStatements(scopeDef, Date.parse(since), emit);
+  await chatStatements(scopeDef, sinceMs, emit);
   const pr = {};
   for (const repo of repos) {
     try { pr[repo] = prStatements(repo, new Date(prSince).toISOString(), scope, emit); }

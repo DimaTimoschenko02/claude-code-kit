@@ -187,7 +187,7 @@ function pickedRecommended(ask, answer) {
 export async function pairsFromClaude(file, { seen = new Set(), project = null, keepOrphans = false, sinceMs = 0 } = {}) {
   const session = path.basename(file, '.jsonl');
   const launch = claudeLaunchOfFile(file);
-  const stats = { session, file, bytes: fs.statSync(file).size, started: null, last: null, cwd: null, launchedBy: launch.by, launch: launch.how,
+  const stats = { session, file, bytes: fs.statSync(file).size, started: null, inWindow: false, cwd: null, launchedBy: launch.by, launch: launch.how,
     humanTurns: 0, queuedTurns: 0, pairsNoAgent: 0, dupTurns: 0, convChars: 0, asks: 0, briefs: 0 };
   // An agent-launched session opens with the agent's brief in the user role (lib/origin.mjs): it is not the user's turn.
   let briefPending = launch.by === 'agent';
@@ -196,6 +196,7 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
   let prevSeg = '';             // last non-empty finished run in this turn
   let lastAgentTs = null;
   let toolCalls = 0, edits = 0;
+  let at = 0;                   // time of the record; one without a date has the time of the record before it
   const pendingAsk = new Map();
 
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
@@ -207,9 +208,11 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     let o;
     try { o = JSON.parse(line); } catch { continue; }
     if (o.isSidechain) continue;
-    if (o.timestamp) { stats.started ??= o.timestamp; stats.last = o.timestamp; }
+    if (o.timestamp && !stats.started) stats.started = o.timestamp;
     if (o.cwd && !stats.cwd) stats.cwd = o.cwd;
-    const early = Date.parse(o.timestamp) < sinceMs;   // before the window: context only
+    at = Date.parse(o.timestamp) || at;
+    const early = at < sinceMs;   // before the window: context only
+    stats.inWindow ||= !early;
 
     if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
       const t = textBlocks(o.message.content);
@@ -309,10 +312,10 @@ function buildPair({ stats, project, o, kind, agentText, agentTs, userText, tags
 /** Codex interactive sessions only: codex_exec sessions carry ONE prompt delegated by a Claude session, not the user. */
 export async function pairsFromCodex(file, { project = null, keepOrphans = false, sinceMs = 0 } = {}) {
   const session = logName(file);
-  const stats = { session, file, bytes: logBytes(file), started: null, last: null, cwd: null, originator: null,
+  const stats = { session, file, bytes: logBytes(file), started: null, inWindow: false, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
-  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0;
+  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
   const pendingAsk = new Map();
   for await (const line of logLines(file)) {
     if (line.length < 40) continue;
@@ -320,8 +323,9 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
     try { o = JSON.parse(line); } catch { continue; }
     const p = o.payload;
     if (!p) continue;
-    if (o.timestamp) stats.last = o.timestamp;
-    const early = Date.parse(o.timestamp) < sinceMs;   // before the window: context only
+    at = Date.parse(o.timestamp) || at;
+    const early = at < sinceMs;   // before the window: context only
+    stats.inWindow ||= !early;
     if (o.type === 'session_meta') { stats.started = p.timestamp || o.timestamp; stats.cwd = p.cwd; stats.originator = p.originator; continue; }
     if (o.type === 'response_item' && /^(function_call|custom_tool_call)$/.test(p.type) && /request_user_input/.test(p.name || '')) {
       if (!early) stats.asks++;
@@ -377,6 +381,17 @@ function codexMeta(file) {
 
 // ------------------------------------------------------------------ scope resolution + run
 
+/** `--since` as ms. A date that does not parse would let every session in without a word. */
+export function sinceTime(since) {
+  const ms = Date.parse(since);
+  if (Number.isNaN(ms)) throw new Error(`--since is not a date: ${since}`);
+  return ms;
+}
+
+// Codex on Windows keeps the start of the session as the file's mtime. ctime is the file system's own, no program sets it;
+// a packed or copied log gets a later one, which costs a read and nothing else: the readers go by the records.
+const writtenSince = (st, sinceMs) => Math.max(st.mtimeMs, st.ctimeMs) >= sinceMs;
+
 /** Claude top-level transcripts of the scope that can hold a turn of the window: last written to on/after `since`. */
 export function claudeFiles(scopeName, sinceMs) {
   const files = [];
@@ -385,20 +400,20 @@ export function claudeFiles(scopeName, sinceMs) {
       if (!f.endsWith('.jsonl')) continue;
       const file = path.join(folder, f);
       const st = fs.statSync(file);
-      if (st.size < 2048 || st.mtimeMs < sinceMs) continue;
+      if (st.size < 2048 || !writtenSince(st, sinceMs)) continue;
       files.push(file);
     }
   }
   return files;
 }
 
-/** The same for Codex; packing a log keeps its date. */
+/** The same for Codex. */
 export function codexFiles(scopeName, sinceMs) {
   const out = [];
   const scope = scopeOf(scopeName);
   // archived threads leave sessions/ for archived_sessions/ — still the user's chats
   for (const file of codexLogs(codexLogDirs())) {
-    if (fs.statSync(file).mtimeMs < sinceMs) continue;
+    if (!writtenSince(fs.statSync(file), sinceMs)) continue;
     const m = codexMeta(file);
     if (!m || !scope.codexCwd.test(m.cwd || '')) continue;
     out.push({ file, meta: m, launch: codexLaunch(m) });
@@ -410,7 +425,7 @@ const median = (a) => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 
 const bump = (m, k, by = 1) => { m[k] = (m[k] || 0) + by; };
 
 export async function runScope({ scope, since, out = null, examples = 0 }) {
-  const sinceMs = Date.parse(since);
+  const sinceMs = sinceTime(since);
   const sum = { scope, since, claude: { sessions: 0, agentLaunched: 0, briefs: 0, bytes: 0, humanTurns: 0, queuedTurns: 0, dupTurns: 0, pairs: 0, pairsNoAgent: 0, convChars: 0 },
     codex: { interactiveSessions: 0, execSessions: 0, execBytes: 0, bytes: 0, humanTurns: 0, pairs: 0, convChars: 0 },
     byClass: {}, byTag: {}, wait: { all: [], fork: [] }, pairChars: 0, perSession: [], sampleByClass: {}, bySource: {} };
@@ -438,19 +453,22 @@ export async function runScope({ scope, since, out = null, examples = 0 }) {
   cf.sort();
   for (const file of cf) {
     const { pairs, stats } = await pairsFromClaude(file, { seen, project: scope, sinceMs });
-    if (Date.parse(stats.last) < sinceMs) continue;   // a copied file is newer than its last turn
+    if (stats.started && !stats.inWindow) continue;   // the file is newer than anything said in it: a copy
     const c = sum.claude;
     c.sessions++; if (stats.launchedBy === 'agent') c.agentLaunched++; c.briefs += stats.briefs; c.bytes += stats.bytes; c.humanTurns += stats.humanTurns; c.queuedTurns += stats.queuedTurns;
     c.dupTurns += stats.dupTurns; c.pairs += pairs.length; c.pairsNoAgent += stats.pairsNoAgent; c.convChars += stats.convChars;
     sum.perSession.push({ id: stats.session.slice(0, 8), by: stats.launchedBy, convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
   }
-  for (const { file, launch } of codexFiles(scope, sinceMs)) {
-    const bytes = logBytes(file);
+  for (const { file, meta, launch } of codexFiles(scope, sinceMs)) {
     const c = sum.codex;
-    if (launch.by === 'agent') { c.execSessions++; c.execBytes += bytes; continue; }   // delegated prompt, not the user
+    if (launch.by === 'agent') {   // delegated prompt, not the user; not read, so it is dated by its start
+      if (!(Date.parse(meta.timestamp || 0) < sinceMs)) { c.execSessions++; c.execBytes += logBytes(file); }
+      continue;
+    }
+    const bytes = logBytes(file);
     const { pairs, stats } = await pairsFromCodex(file, { project: scope, sinceMs });
-    if (Date.parse(stats.last) < sinceMs) continue;
+    if (!stats.inWindow) continue;
     c.interactiveSessions++; c.bytes += bytes; c.humanTurns += stats.humanTurns; c.pairs += pairs.length; c.convChars += stats.convChars;
     sum.perSession.push({ id: stats.session.slice(0, 8) + '(codex)', convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
