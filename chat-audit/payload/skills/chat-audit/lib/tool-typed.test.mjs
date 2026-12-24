@@ -46,6 +46,7 @@ test('Claude Code: the user gets only what the user typed — in their own sessi
   }
   const { pairs } = await pairsFromClaude(mine);
   assert.match(pairs.at(-1).agent, /Checks passed/);
+  for (const [file, briefs] of [[mine, 0], [opened, 1], [launched, 1]]) assert.equal((await pairsFromClaude(file)).stats.briefs, briefs, path.basename(file));
 });
 
 test('facts: a program is not the user', async () => {
@@ -63,6 +64,10 @@ test('Codex: the same', async () => {
   assert.deepEqual((await pairsFromCodex(file, { keepOrphans: true })).pairs.map((p) => p.user), WORDS);
   assert.deepEqual((await extractAny(file)).userTurns.map((t) => t.text), WORDS);
   assert.deepEqual(codexSessions(project).map((m) => m.userTurns), [2]);
+  const woken = write('woken.jsonl', [{ timestamp: at(0), type: 'session_meta', payload: { id: 'cy', cwd: project, timestamp: at(0), originator: 'codex_cli_rs' } },
+    item(1, 'UserMessage', 'Task 7: fix the build'), item(2, 'AgentMessage', 'Fixed.'), item(3, 'UserMessage', WORDS[1])]);
+  const facts = await extractAny(woken);
+  assert.deepEqual([facts.agentPrompts.map((t) => [t.speaker, t.text]), facts.userTurns.map((t) => t.text)], [[['brief', 'Task 7: fix the build']], WORDS.slice(1)]);
 });
 
 test('without the file nothing is judged by its text; a file without isToolTyped is an error', () => {
@@ -73,4 +78,7 @@ test('without the file nothing is judged by its text; a file without isToolTyped
   assert.equal(ask(own), 'true');
   assert.equal(ask(path.join(HOME, 'none.mjs')), 'false');
   assert.throws(() => ask(write('empty.mjs', [{}])), /isToolTyped/);
+  const lost = path.join(HOME, 'lost'), link = path.join(HOME, 'link');
+  fs.mkdirSync(lost); fs.symlinkSync(lost, link, 'junction'); fs.rmdirSync(lost);   // a junction needs no rights on Windows
+  assert.throws(() => ask(link), /ERR_MODULE_NOT_FOUND|ERR_UNSUPPORTED_DIR_IMPORT|ENOENT/);
 });

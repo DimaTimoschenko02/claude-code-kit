@@ -287,13 +287,15 @@ export function extractCodexSession(file, opts = {}) {
     const item = p.item;
     const text = (item.content || []).map((c) => c.text || '').join('\n').trim();
     if (item.type === 'UserMessage') {
-      if (!text || CODEX_SYSTEMISH.test(text) || isToolTyped(text)) continue;
+      if (!text || CODEX_SYSTEMISH.test(text)) continue;
+      const program = isToolTyped(text);
+      if (program && opened) continue;
       const entry = { ts: o.timestamp, uuid: item.id, text: scrubHead(text, maxTurnChars), truncated: text.length > maxTurnChars, chars: text.length };
       const prev = takeReply();
       if (prev) entry.prevReply = prev;
       // a create_thread brief arrives as a tool result, so a spawned thread's first message is the user's
       const launch = codexLaunch(meta);
-      const speaker = launch.by === 'user' || opened || launch.how === 'codex-thread' ? 'user' : 'brief';
+      const speaker = !program && (launch.by === 'user' || opened || launch.how === 'codex-thread') ? 'user' : 'brief';
       opened = true;
       if (speaker !== 'user') { out.agentPrompts.push({ ...entry, speaker }); continue; }
       out.userTurns.push(entry);

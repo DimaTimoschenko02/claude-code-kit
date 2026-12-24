@@ -11,7 +11,8 @@ import { pathToFileURL } from 'node:url';
 import { promptText, turnAuthor as authorByRecord } from './origin.mjs';
 
 const FILE = process.env.CHAT_AUDIT_TOOL_TYPED ?? path.join(os.homedir(), '.claude', 'chat-audit', 'tool-typed.mjs');
-const own = FILE && fs.existsSync(FILE) ? await import(pathToFileURL(path.resolve(FILE)).href) : null;
+// lstat: a link that lost its target is an error, not a machine without the file
+const own = FILE && fs.lstatSync(FILE, { throwIfNoEntry: false }) ? await import(pathToFileURL(path.resolve(FILE)).href) : null;
 if (own && typeof own.isToolTyped !== 'function') throw new Error(`${FILE} must export isToolTyped(text)`);
 
 export const isToolTyped = (text) => Boolean(own?.isToolTyped(text));

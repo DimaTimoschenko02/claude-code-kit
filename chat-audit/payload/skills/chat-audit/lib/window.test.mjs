@@ -44,7 +44,7 @@ const say = (timestamp, type, text) => ({ timestamp, type: 'event_msg', payload:
   item: { type, id: `${type}-${text}`, phase: 'final_answer', content: [{ type: 'text', text }] } } });
 const meta = (id) => ({ timestamp: at(18), type: 'session_meta', payload: { id, cwd: PROJECT, timestamp: at(18), originator: 'codex_cli_rs' } });
 log(CODEX, 'rollout-long', [meta('c-long'), say(at(18), 'UserMessage', 'fix the build'), say(at(22), 'AgentMessage', 'Fixed. Push it?'),
-  say(at(24), 'UserMessage', 'push it')], at(18));   // on Windows Codex leaves the start of the session as the date of the file
+  say(at(24), 'UserMessage', 'push it')], process.platform === 'win32' ? at(18) : at(24));   // on Windows Codex leaves the start of the session
 log(CODEX, 'rollout-over', [meta('c-over'), say(at(18), 'UserMessage', 'an old thread'), say(at(19), 'AgentMessage', 'Done.')]);
 
 const exec = (id, timestamp) => ({ timestamp, type: 'session_meta', payload: { id, cwd: PROJECT, timestamp, originator: 'codex_exec' } });

@@ -99,13 +99,17 @@ test('a cut packed log is an error naming the file, not a shorter log', zstd, as
   await assert.rejects(collect(logLines(file)), /rollout-cut/);
 });
 
-test('the last write of a Codex log is not the date Codex leaves on the file; another transcript keeps its own', () => {
+test('the last write of a Codex log on Windows is not the date Codex leaves on the file; every other date is right', () => {
   const dir = tmp(), old = new Date('2026-01-02T10:00:00Z');
   const [log, packed, claude] = ['rollout-a.jsonl', 'rollout-b.jsonl.zst', 'c0ffee.jsonl'].map((name) => {
     const file = path.join(dir, name); fs.writeFileSync(file, 'x'); fs.utimesSync(file, old, old); return file;
   });
-  for (const file of [log, packed]) assert.ok(Date.now() - lastWrite(file) < 60_000, file);
-  assert.equal(lastWrite(claude), old.getTime());
+  const written = (file, platform) => lastWrite(file, fs.statSync(file), platform);
+  for (const file of [log, packed]) {
+    assert.ok(Date.now() - written(file, 'win32') < 60_000, file);
+    assert.equal(written(file, 'linux'), old.getTime());
+  }
+  assert.equal(written(claude, 'win32'), old.getTime());
 });
 
 test('a broken log is reported and does not hide the others', zstd, () => {

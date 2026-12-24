@@ -198,6 +198,7 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
   let lastAgentTs = null;
   let toolCalls = 0, edits = 0;
   let at = 0;                   // time of the record; one without a date has the time of the record before it
+  let opened = false;
   const pendingAsk = new Map();
 
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
@@ -261,8 +262,10 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     segTexts = [];
     if (!userText || NOISE_PREFIX.test(userText)) continue;
     // the brief of a desktop session has no human origin: skipped as such, it left the user's first reply in its place
-    if (author !== 'user' && !(briefPending && author === 'program')) continue;
-    if (briefPending) {
+    const brief = briefPending || (author === 'program' && !opened);
+    if (author !== 'user' && !(brief && author === 'program')) continue;
+    opened = true;
+    if (brief) {
       briefPending = false;
       if (!early) stats.briefs++;
       if (keepOrphans && !early) pairs.push(buildPair({ stats, project, o, kind: 'brief', agentText: '', agentTs: null, userText, tags: ['agent_brief'], acted: false, toolCalls, edits, uuid: o.uuid }));

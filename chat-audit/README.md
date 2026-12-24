@@ -165,7 +165,8 @@ The frequency and drift analysis is a generalized port of three tools built for 
   them human and typed (a CI watcher waking a session, a task launcher), so 19 of 62 "user turns" of one machine's four days
   were a script's. The machine names their openings in `~/.claude/chat-audit/tool-typed.mjs`, a module that exports
   `isToolTyped(text)` (another place: `$CHAT_AUDIT_TOOL_TYPED`); without it nothing changes. Every reader asks
-  `lib/tool-typed.mjs`: such a turn is a brief when it opens the session and is skipped later. `codex-log.mjs` got
+  `lib/tool-typed.mjs`: such a turn is a brief when it opens the session and is skipped later;
+  so is a prompt that Claude Code itself labels as a program's. `codex-log.mjs` got
   `lastWrite(file)`, the date to choose Codex logs by. The test suite passes on Windows.
 - **1.16.2** (2026-12-24) — `--since` of `statements.mjs` and `forks.mjs` is the time of the user's turn. Both picked
   sessions by their start, so a chat opened before the window lost every turn made inside it. Now a session is opened if
