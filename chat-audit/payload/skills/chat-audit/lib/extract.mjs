@@ -30,7 +30,8 @@ import path from 'node:path';
 import { scrub, scrubHead, scrubTail } from './scrub.mjs';
 import { codexTitles, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
 import { isCodexLog, logBytes, logName } from './codex-log.mjs';
-import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText, turnAuthor } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText } from './origin.mjs';
+import { isToolTyped, turnAuthor } from './tool-typed.mjs';
 import { extractFacts } from './facts.mjs';
 
 // A user turn that LOOKS like the user pushing back on what the agent just did.
@@ -205,13 +206,13 @@ export function extractSession(file, opts = {}) {
     const author = turnAuthor(o);
     if (NOISE_PREFIX.test(t) || author === 'harness') continue;
     const launch = claudeLaunch(launchFacts.facts);
-    if (author === 'program' && opened && launch.how !== 'headless') continue;   // the desktop app's own event, mid-session
+    if (author === 'program' && opened && launch.how !== 'headless') continue;   // an event of the desktop app or a prompt of the user's program, mid-session
 
     const entry = { ts: o.timestamp, uuid: o.uuid, text: scrubHead(t, maxTurnChars),
                     truncated: t.length > maxTurnChars, chars: t.length };
     const prev = takeReply();
     if (prev) entry.prevReply = prev;
-    const speaker = launch.by === 'user' ? 'user' : launch.how === 'headless' ? 'agent' : opened ? 'user' : 'brief';
+    const speaker = launch.by === 'user' ? (author === 'program' ? 'brief' : 'user') : launch.how === 'headless' ? 'agent' : opened ? 'user' : 'brief';
     opened = true;
     if (speaker !== 'user') { out.agentPrompts.push({ ...entry, speaker }); continue; }
     out.turnCount++;
@@ -286,7 +287,7 @@ export function extractCodexSession(file, opts = {}) {
     const item = p.item;
     const text = (item.content || []).map((c) => c.text || '').join('\n').trim();
     if (item.type === 'UserMessage') {
-      if (!text || CODEX_SYSTEMISH.test(text)) continue;
+      if (!text || CODEX_SYSTEMISH.test(text) || isToolTyped(text)) continue;
       const entry = { ts: o.timestamp, uuid: item.id, text: scrubHead(text, maxTurnChars), truncated: text.length > maxTurnChars, chars: text.length };
       const prev = takeReply();
       if (prev) entry.prevReply = prev;

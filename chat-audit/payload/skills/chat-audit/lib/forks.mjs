@@ -36,8 +36,9 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { linesOf, projectFolders } from './discover.mjs';
-import { claudeLaunchOfFile, codexLaunch, promptText, turnAuthor } from './origin.mjs';
-import { codexLogDirs, codexLogs, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
+import { claudeLaunchOfFile, codexLaunch, promptText } from './origin.mjs';
+import { isToolTyped, turnAuthor } from './tool-typed.mjs';
+import { codexLogDirs, codexLogs, lastWrite, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
 const expandHome = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
@@ -359,7 +360,7 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
       const agentText = finals.length ? finals.join('\n') : comments.join('\n');
       const acted = edits > 0;
       finals = []; comments = []; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
-      if (!userText || early) continue;
+      if (!userText || early || isToolTyped(userText)) continue;
       stats.humanTurns++; stats.convChars += userText.length;
       if (!agentText) { stats.pairsNoAgent++; if (!keepOrphans) continue; }
       const tags = markPair({ agentText, userText, acted });
@@ -388,10 +389,6 @@ export function sinceTime(since) {
   return ms;
 }
 
-// Codex on Windows keeps the start of the session as the file's mtime. ctime is the file system's own, no program sets it;
-// a packed or copied log gets a later one, which costs a read and nothing else: the readers go by the records.
-const writtenSince = (st, sinceMs) => Math.max(st.mtimeMs, st.ctimeMs) >= sinceMs;
-
 /** Claude top-level transcripts of the scope that can hold a turn of the window: last written to on/after `since`. */
 export function claudeFiles(scopeName, sinceMs) {
   const files = [];
@@ -400,7 +397,7 @@ export function claudeFiles(scopeName, sinceMs) {
       if (!f.endsWith('.jsonl')) continue;
       const file = path.join(folder, f);
       const st = fs.statSync(file);
-      if (st.size < 2048 || !writtenSince(st, sinceMs)) continue;
+      if (st.size < 2048 || st.mtimeMs < sinceMs) continue;
       files.push(file);
     }
   }
@@ -413,7 +410,7 @@ export function codexFiles(scopeName, sinceMs) {
   const scope = scopeOf(scopeName);
   // archived threads leave sessions/ for archived_sessions/ — still the user's chats
   for (const file of codexLogs(codexLogDirs())) {
-    if (!writtenSince(fs.statSync(file), sinceMs)) continue;
+    if (lastWrite(file) < sinceMs) continue;
     const m = codexMeta(file);
     if (!m || !scope.codexCwd.test(m.cwd || '')) continue;
     out.push({ file, meta: m, launch: codexLaunch(m) });

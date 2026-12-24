@@ -23,7 +23,8 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
-import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText, turnAuthor } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText } from './origin.mjs';
+import { isToolTyped, turnAuthor } from './tool-typed.mjs';
 import { codexLogDirs, codexLogs, logBytes, logChunks, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
@@ -369,6 +370,10 @@ export function codexTitles() {
   return out;
 }
 
+const codexText = (line) => {
+  try { return (JSON.parse(line).payload?.item?.content || []).map((b) => b?.text ?? '').join('\n').trim(); } catch { return ''; }   // a line still being written
+};
+
 /** Codex rollouts (live and archived, packed or not) whose cwd belongs to the project, in the same shape as sessionMeta. */
 export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } = {}) {
   const titles = codexTitles();
@@ -387,7 +392,7 @@ export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } =
           cwd = meta?.cwd || '';
           if (scope !== 'all' && !(scope === 'exact' ? path.resolve(cwd) === projectDir : isInside(projectDir, cwd))) { skip = true; return false; }
         }
-        if (line.includes('"type":"UserMessage"')) userTurns++;   // event_msg item_completed, as forks.mjs counts them
+        if (line.includes('"type":"UserMessage"') && !isToolTyped(codexText(line))) userTurns++;   // event_msg item_completed, as forks.mjs counts them
         const m = /^\{"timestamp":"([^"]+)"/.exec(line);
         if (m) last = m[1];
       });

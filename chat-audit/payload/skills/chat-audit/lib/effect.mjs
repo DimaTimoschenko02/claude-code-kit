@@ -59,7 +59,8 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { projectFolders } from './discover.mjs';
-import { claudeFactsCollector, claudeLaunch, promptText, turnAuthor } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, promptText } from './origin.mjs';
+import { turnAuthor } from './tool-typed.mjs';
 
 const DAY = 86400e3;
 const WINDOW = 7 * DAY;
@@ -380,7 +381,7 @@ export function scanTranscripts(project, emit, { scope = 'subtree', since = 0 } 
         if (!said || said.startsWith('Caveat:') || (author === 'user' ? /^<(?:command|local-command)-/ : /^</).test(said)) continue;
         if (author === 'harness' || (author === 'program' && opened)) continue;
         const launch = claudeLaunch(launchFacts.facts);
-        const own = launch.by === 'user' || (launch.how !== 'headless' && opened);
+        const own = author !== 'program' && (launch.by === 'user' || (launch.how !== 'headless' && opened));
         opened = true;
         if (own) emit({ type: 'user', t, s, text: said });
       } else if (o.type === 'attachment' && o.attachment?.type === 'hook_blocking_error') {
