@@ -10,7 +10,9 @@
 //
 // Cost design (the tool runs in waves on a laptop with other sessions alive):
 //   scope   — folders by project cwd (discover.projectFolders), top-level transcripts only (no subagents, no temp
-//             scratchpads), sessions started on/after --since; Codex sessions by cwd. Nothing else is opened.
+//             scratchpads), written to on/after --since; Codex sessions by cwd. Nothing else is opened.
+//   window  — --since is about the user's turn: a chat opened earlier gives its later turns, and what was said before the
+//             window is read only as the reply they answer. (discover.selectSessions picks whole sessions by their start.)
 //   engine  — line stream, a regex gate on the first bytes of a line, JSON.parse only for main-thread user/assistant lines.
 //   memory  — one session at a time; pairs are appended to the output per session; the corpus is never held whole.
 //
@@ -180,11 +182,12 @@ function pickedRecommended(ask, answer) {
   return rec.some((r) => r && answer.includes(r));
 }
 
-/** Streams one Claude transcript; returns {pairs, stats}. `seen` dedups resumed-session copies by the user's turn uuid. */
-export async function pairsFromClaude(file, { seen = new Set(), project = null, keepOrphans = false } = {}) {
+/** Streams one Claude transcript; returns {pairs, stats}, both of the turns from `sinceMs` on. `seen` dedups
+ *  resumed-session copies by the user's turn uuid. */
+export async function pairsFromClaude(file, { seen = new Set(), project = null, keepOrphans = false, sinceMs = 0 } = {}) {
   const session = path.basename(file, '.jsonl');
   const launch = claudeLaunchOfFile(file);
-  const stats = { session, file, bytes: fs.statSync(file).size, started: null, cwd: null, launchedBy: launch.by, launch: launch.how,
+  const stats = { session, file, bytes: fs.statSync(file).size, started: null, inWindow: false, cwd: null, launchedBy: launch.by, launch: launch.how,
     humanTurns: 0, queuedTurns: 0, pairsNoAgent: 0, dupTurns: 0, convChars: 0, asks: 0, briefs: 0 };
   // An agent-launched session opens with the agent's brief in the user role (lib/origin.mjs): it is not the user's turn.
   let briefPending = launch.by === 'agent';
@@ -193,6 +196,7 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
   let prevSeg = '';             // last non-empty finished run in this turn
   let lastAgentTs = null;
   let toolCalls = 0, edits = 0;
+  let at = 0;                   // time of the record; one without a date has the time of the record before it
   const pendingAsk = new Map();
 
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
@@ -206,17 +210,20 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     if (o.isSidechain) continue;
     if (o.timestamp && !stats.started) stats.started = o.timestamp;
     if (o.cwd && !stats.cwd) stats.cwd = o.cwd;
+    at = Date.parse(o.timestamp) || at;
+    const early = at < sinceMs;   // before the window: context only
+    stats.inWindow ||= !early;
 
     if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
       const t = textBlocks(o.message.content);
-      if (t.trim()) { segTexts.push(t); lastAgentTs = o.timestamp; stats.convChars += t.length; }
+      if (t.trim()) { segTexts.push(t); lastAgentTs = o.timestamp; if (!early) stats.convChars += t.length; }
       for (const b of o.message.content) {
         if (b?.type !== 'tool_use') continue;
         toolCalls++;
         if (b.name === 'Edit' || b.name === 'Write' || b.name === 'NotebookEdit') edits++;
         else if (b.name === 'Bash' && MUTATING_BASH.test(String(b.input?.command || ''))) edits++;
         if (b.name === 'AskUserQuestion') {
-          stats.asks++;
+          if (!early) stats.asks++;
           pendingAsk.set(b.id, { ...formatAsk(b.input), ts: o.timestamp, lead: segTexts.join('\n') });
         }
       }
@@ -231,6 +238,7 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
         const ask = pendingAsk.get(r.tool_use_id);
         if (!ask) continue;
         pendingAsk.delete(r.tool_use_id);
+        if (early) continue;
         const answer = askAnswerText(o, r);
         const rejected = r.is_error === true;
         const agentText = [ask.lead, ask.text].filter(Boolean).join('\n\n');
@@ -254,12 +262,14 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     // the brief of a desktop session has no human origin: skipped as such, it left the user's first reply in its place
     if (author !== 'user' && !(briefPending && author === 'program')) continue;
     if (briefPending) {
-      briefPending = false; stats.briefs++;
-      if (keepOrphans) pairs.push(buildPair({ stats, project, o, kind: 'brief', agentText: '', agentTs: null, userText, tags: ['agent_brief'], acted: false, toolCalls, edits, uuid: o.uuid }));
+      briefPending = false;
+      if (!early) stats.briefs++;
+      if (keepOrphans && !early) pairs.push(buildPair({ stats, project, o, kind: 'brief', agentText: '', agentTs: null, userText, tags: ['agent_brief'], acted: false, toolCalls, edits, uuid: o.uuid }));
       toolCalls = 0; edits = 0; prevSeg = ''; lastAgentTs = null;
       continue;
     }
 
+    if (early) { toolCalls = 0; edits = 0; prevSeg = ''; lastAgentTs = null; continue; }
     stats.humanTurns++;
     stats.convChars += userText.length;
     const queued = o.promptSource === 'queued';
@@ -300,12 +310,12 @@ function buildPair({ stats, project, o, kind, agentText, agentTs, userText, tags
 // ------------------------------------------------------------------ Codex
 
 /** Codex interactive sessions only: codex_exec sessions carry ONE prompt delegated by a Claude session, not the user. */
-export async function pairsFromCodex(file, { project = null, keepOrphans = false } = {}) {
+export async function pairsFromCodex(file, { project = null, keepOrphans = false, sinceMs = 0 } = {}) {
   const session = logName(file);
-  const stats = { session, file, bytes: logBytes(file), started: null, cwd: null, originator: null,
+  const stats = { session, file, bytes: logBytes(file), started: null, inWindow: false, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
-  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0;
+  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
   const pendingAsk = new Map();
   for await (const line of logLines(file)) {
     if (line.length < 40) continue;
@@ -313,13 +323,18 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
     try { o = JSON.parse(line); } catch { continue; }
     const p = o.payload;
     if (!p) continue;
+    at = Date.parse(o.timestamp) || at;
+    const early = at < sinceMs;   // before the window: context only
+    stats.inWindow ||= !early;
     if (o.type === 'session_meta') { stats.started = p.timestamp || o.timestamp; stats.cwd = p.cwd; stats.originator = p.originator; continue; }
     if (o.type === 'response_item' && /^(function_call|custom_tool_call)$/.test(p.type) && /request_user_input/.test(p.name || '')) {
-      stats.asks++; pendingAsk.set(p.call_id, { text: String(p.arguments || p.input || ''), ts: o.timestamp });
+      if (!early) stats.asks++;
+      pendingAsk.set(p.call_id, { text: String(p.arguments || p.input || ''), ts: o.timestamp });
       continue;
     }
     if (o.type === 'response_item' && /_output$/.test(p.type || '') && pendingAsk.has(p.call_id)) {
       const ask = pendingAsk.get(p.call_id); pendingAsk.delete(p.call_id);
+      if (early) continue;
       const out = typeof p.output === 'string' ? p.output : JSON.stringify(p.output);
       const agentText = ask.text;
       const tags = markPair({ agentText, userText: out, ask: { hasRecommended: /recommend/i.test(agentText) } });
@@ -336,14 +351,15 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
     else if (it.type === 'AgentMessage') {
       const t = (it.content || []).filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n');
       if (!t.trim()) continue;
-      stats.convChars += t.length; lastAgentTs = o.timestamp;
+      if (!early) stats.convChars += t.length;
+      lastAgentTs = o.timestamp;
       (it.phase === 'final_answer' ? finals : comments).push(t);
     } else if (it.type === 'UserMessage') {
       const userText = (it.content || []).filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n').replace(SYS_REMINDER, '').trim();
       const agentText = finals.length ? finals.join('\n') : comments.join('\n');
       const acted = edits > 0;
       finals = []; comments = []; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
-      if (!userText) continue;
+      if (!userText || early) continue;
       stats.humanTurns++; stats.convChars += userText.length;
       if (!agentText) { stats.pairsNoAgent++; if (!keepOrphans) continue; }
       const tags = markPair({ agentText, userText, acted });
@@ -365,39 +381,41 @@ function codexMeta(file) {
 
 // ------------------------------------------------------------------ scope resolution + run
 
-/** Claude top-level transcripts of the scope, started on/after `since` (first timestamp read from the head of the file). */
+/** `--since` as ms. A date that does not parse would let every session in without a word. */
+export function sinceTime(since) {
+  const ms = Date.parse(since);
+  if (Number.isNaN(ms)) throw new Error(`--since is not a date: ${since}`);
+  return ms;
+}
+
+// Codex on Windows keeps the start of the session as the file's mtime. ctime is the file system's own, no program sets it;
+// a packed or copied log gets a later one, which costs a read and nothing else: the readers go by the records.
+const writtenSince = (st, sinceMs) => Math.max(st.mtimeMs, st.ctimeMs) >= sinceMs;
+
+/** Claude top-level transcripts of the scope that can hold a turn of the window: last written to on/after `since`. */
 export function claudeFiles(scopeName, sinceMs) {
   const files = [];
   for (const { folder } of projectFolders(scopeOf(scopeName).dir, 'subtree')) {
     for (const f of fs.readdirSync(folder)) {
       if (!f.endsWith('.jsonl')) continue;
       const file = path.join(folder, f);
-      if (fs.statSync(file).size < 2048) continue;
-      if (firstTimestamp(file) < sinceMs) continue;
+      const st = fs.statSync(file);
+      if (st.size < 2048 || !writtenSince(st, sinceMs)) continue;
       files.push(file);
     }
   }
   return files;
 }
 
-function firstTimestamp(file) {
-  const fd = fs.openSync(file, 'r');
-  try {
-    const buf = Buffer.alloc(262144);
-    const n = fs.readSync(fd, buf, 0, buf.length, 0);
-    const m = /"timestamp":"([^"]+)"/.exec(buf.subarray(0, n).toString('utf8'));
-    return m ? Date.parse(m[1]) : Date.now();
-  } finally { fs.closeSync(fd); }
-}
-
+/** The same for Codex. */
 export function codexFiles(scopeName, sinceMs) {
   const out = [];
   const scope = scopeOf(scopeName);
   // archived threads leave sessions/ for archived_sessions/ — still the user's chats
   for (const file of codexLogs(codexLogDirs())) {
+    if (!writtenSince(fs.statSync(file), sinceMs)) continue;
     const m = codexMeta(file);
     if (!m || !scope.codexCwd.test(m.cwd || '')) continue;
-    if (Date.parse(m.timestamp || 0) < sinceMs) continue;
     out.push({ file, meta: m, launch: codexLaunch(m) });
   }
   return out;
@@ -407,7 +425,7 @@ const median = (a) => (a.length ? [...a].sort((x, y) => x - y)[a.length >> 1] : 
 const bump = (m, k, by = 1) => { m[k] = (m[k] || 0) + by; };
 
 export async function runScope({ scope, since, out = null, examples = 0 }) {
-  const sinceMs = Date.parse(since);
+  const sinceMs = sinceTime(since);
   const sum = { scope, since, claude: { sessions: 0, agentLaunched: 0, briefs: 0, bytes: 0, humanTurns: 0, queuedTurns: 0, dupTurns: 0, pairs: 0, pairsNoAgent: 0, convChars: 0 },
     codex: { interactiveSessions: 0, execSessions: 0, execBytes: 0, bytes: 0, humanTurns: 0, pairs: 0, convChars: 0 },
     byClass: {}, byTag: {}, wait: { all: [], fork: [] }, pairChars: 0, perSession: [], sampleByClass: {}, bySource: {} };
@@ -434,18 +452,23 @@ export async function runScope({ scope, since, out = null, examples = 0 }) {
   const cf = claudeFiles(scope, sinceMs);
   cf.sort();
   for (const file of cf) {
-    const { pairs, stats } = await pairsFromClaude(file, { seen, project: scope });
+    const { pairs, stats } = await pairsFromClaude(file, { seen, project: scope, sinceMs });
+    if (stats.started && !stats.inWindow) continue;   // the file is newer than anything said in it: a copy
     const c = sum.claude;
     c.sessions++; if (stats.launchedBy === 'agent') c.agentLaunched++; c.briefs += stats.briefs; c.bytes += stats.bytes; c.humanTurns += stats.humanTurns; c.queuedTurns += stats.queuedTurns;
     c.dupTurns += stats.dupTurns; c.pairs += pairs.length; c.pairsNoAgent += stats.pairsNoAgent; c.convChars += stats.convChars;
     sum.perSession.push({ id: stats.session.slice(0, 8), by: stats.launchedBy, convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
   }
-  for (const { file, launch } of codexFiles(scope, sinceMs)) {
-    const bytes = logBytes(file);
+  for (const { file, meta, launch } of codexFiles(scope, sinceMs)) {
     const c = sum.codex;
-    if (launch.by === 'agent') { c.execSessions++; c.execBytes += bytes; continue; }   // delegated prompt, not the user
-    const { pairs, stats } = await pairsFromCodex(file, { project: scope });
+    if (launch.by === 'agent') {   // delegated prompt, not the user; not read, so it is dated by its start
+      if (!(Date.parse(meta.timestamp || 0) < sinceMs)) { c.execSessions++; c.execBytes += logBytes(file); }
+      continue;
+    }
+    const bytes = logBytes(file);
+    const { pairs, stats } = await pairsFromCodex(file, { project: scope, sinceMs });
+    if (!stats.inWindow) continue;
     c.interactiveSessions++; c.bytes += bytes; c.humanTurns += stats.humanTurns; c.pairs += pairs.length; c.convChars += stats.convChars;
     sum.perSession.push({ id: stats.session.slice(0, 8) + '(codex)', convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
