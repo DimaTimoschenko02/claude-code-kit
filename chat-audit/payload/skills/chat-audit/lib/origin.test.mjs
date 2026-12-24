@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { claudeLaunch, codexLaunch } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
 import { pairsFromClaude } from './forks.mjs';
 import { extractAny } from './extract.mjs';
 import { extractFacts } from './facts.mjs';
@@ -16,6 +16,18 @@ test('claudeLaunch tells the user\'s sessions from agent-launched ones', () => {
   assert.equal(by({ entrypoint: 'sdk-cli', humanOrigin: false }), 'agent');                             // claude -p
   assert.equal(by({ entrypoint: 'cli', humanOrigin: true, agentSetting: 'duty' }), 'agent');            // timer-run named agent
   assert.equal(by({ entrypoint: 'cli', humanOrigin: true, agentName: 'TASK-12 invoices' }), 'agent');   // claude --bg -n
+});
+
+test('a name that comes after the first prompt is a title, except in a terminal session', () => {
+  const launch = (entrypoint) => {
+    const col = claudeFactsCollector();
+    col.take({ type: 'user', entrypoint, origin: { kind: 'human' }, message: { content: 'read the answer in the card' } });
+    col.take({ type: 'agent-name', agentName: 'task-1 question' });
+    return claudeLaunch(col.facts).by;
+  };
+  assert.equal(launch('claude-desktop'), 'user');
+  assert.equal(launch('remote-control'), 'user');
+  assert.equal(launch('cli'), 'agent');   // some `claude --bg` runs are named late
 });
 
 test('codexLaunch drops delegated and spawned threads', () => {
