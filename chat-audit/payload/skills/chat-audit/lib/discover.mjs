@@ -23,7 +23,7 @@ import path from 'node:path';
 import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
-import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText, turnAuthor } from './origin.mjs';
 import { codexLogDirs, codexLogs, logBytes, logChunks, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
@@ -186,19 +186,10 @@ export function eachLine(file, fn, opts) {
 
 const META_MARKERS = ['"ai-title"', '"type":"user"', '"gitBranch"', '"agent-name"', '"agent-setting"'];
 
-function isHumanTurn(o) {
-  const c = o.message && o.message.content;
-  if (typeof c === 'string') return c.trim().length > 0;
-  if (!Array.isArray(c)) return false;
-  if (c.some((b) => b && b.type === 'tool_result')) return false;
-  return c.some((b) => b && b.type === 'text' && String(b.text || '').trim().length > 0);
-}
-
-function humanText(o) {
-  const c = o.message && o.message.content;
-  if (typeof c === 'string') return c;
-  if (!Array.isArray(c)) return '';
-  return c.filter((b) => b && b.type === 'text').map((b) => String(b.text || '')).join('\n');
+/** The text of a prompt record; '' for a tool result, which shares the record type. */
+function turnText(o) {
+  const c = o.message?.content;
+  return Array.isArray(c) && c.some((b) => b?.type === 'tool_result') ? '' : promptText(o);
 }
 
 // The Claude Code security-review hook opens its own session with one of these two prompts as the
@@ -228,10 +219,16 @@ export function sessionMeta(file) {
     if (o.cwd && !cwd) cwd = o.cwd;
     if (o.version && !version) version = o.version;
     // A `user` record is a HUMAN turn only when its content is text; tool_result records share the
-    // type and outnumber real turns ~10:1 (5058 vs 248 in one audit, 2026-09-06).
-    if (o.type === 'user' && !o.isMeta && isHumanTurn(o)) {
+    // type and outnumber real turns ~10:1 (5058 vs 248 in one audit, 2026-09-06). Notifications, summaries and
+    // prompts a program sent are text too: turnAuthor tells them apart.
+    const text = o.type === 'user' && !o.isMeta ? turnText(o) : '';
+    if (text) {
       if (o.isSidechain) sidechains++;
-      else { userTurns++; if (firstPrompt === null) firstPrompt = humanText(o); }
+      else {
+        firstPrompt ??= text;
+        const author = turnAuthor(o);
+        if (author === 'user' || author === null) userTurns++;
+      }
     }
   });
   const launch = claudeLaunch(launchFacts.facts);

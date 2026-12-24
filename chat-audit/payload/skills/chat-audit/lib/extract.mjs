@@ -30,7 +30,7 @@ import path from 'node:path';
 import { scrub, scrubHead, scrubTail } from './scrub.mjs';
 import { codexTitles, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
 import { isCodexLog, logBytes, logName } from './codex-log.mjs';
-import { claudeFactsCollector, claudeLaunch, codexLaunch } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText, turnAuthor } from './origin.mjs';
 import { extractFacts } from './facts.mjs';
 
 // A user turn that LOOKS like the user pushing back on what the agent just did.
@@ -198,18 +198,19 @@ export function extractSession(file, opts = {}) {
       }
     }
 
-    const t = textOf(o.message);
+    const t = promptText(o);
     if (!t) continue;
     if (t.startsWith('[Request interrupted')) { out.interruptions++; continue; }
-    if (/^This session is being continued/.test(t)) { out.compactions++; continue; }
-    if (NOISE_PREFIX.test(t)) continue;
-    if (t.includes('<system-reminder>') && t.length > 4000) continue;
+    if (o.isCompactSummary || /^This session is being continued/.test(t)) { out.compactions++; continue; }
+    const author = turnAuthor(o);
+    if (NOISE_PREFIX.test(t) || author === 'harness') continue;
+    const launch = claudeLaunch(launchFacts.facts);
+    if (author === 'program' && opened && launch.how !== 'headless') continue;   // the desktop app's own event, mid-session
 
     const entry = { ts: o.timestamp, uuid: o.uuid, text: scrubHead(t, maxTurnChars),
                     truncated: t.length > maxTurnChars, chars: t.length };
     const prev = takeReply();
     if (prev) entry.prevReply = prev;
-    const launch = claudeLaunch(launchFacts.facts);
     const speaker = launch.by === 'user' ? 'user' : launch.how === 'headless' ? 'agent' : opened ? 'user' : 'brief';
     opened = true;
     if (speaker !== 'user') { out.agentPrompts.push({ ...entry, speaker }); continue; }

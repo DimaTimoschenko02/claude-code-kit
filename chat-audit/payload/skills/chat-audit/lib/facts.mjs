@@ -10,10 +10,10 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { scrub, scrubHead } from './scrub.mjs';
-import { claudeFactsCollector, claudeLaunch } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, promptText, turnAuthor } from './origin.mjs';
 
 // Not the user speaking: harness notices, compaction summaries, slash-command echoes, interrupts.
-const NOISE = /^(?:This session is being continued|Caveat: The messages below|<local-command|<command-name|<command-message|<system-reminder>|<task-notification>|<cross-session-message|<agent-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)/;
+const NOISE = /^(?:This session is being continued|Caveat: The messages below|<local-command|<command-name|<command-message|<system-reminder>|<task-notification>|<side-sessions-event|<cross-session-message|<agent-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)/;
 const TOOL_FAIL = /^(?:<tool_use_error>|Error:|Exit code [1-9]|Command failed|BLOCKED|PreToolUse:[^\n]*denied|Permission to use)/;
 const FACT_TOOLS = new Set(['Bash', 'Read', 'Grep']);
 // Commands whose output is bookkeeping, never a reusable fact (git has the history; tests say pass/fail).
@@ -53,8 +53,8 @@ export function isRealPrompt(o) {
   if (o.type !== 'user' || o.isMeta || o.isSidechain) return false;
   const c = o.message?.content;
   if (Array.isArray(c) && c.some((b) => b?.type === 'tool_result')) return false;
-  const t = textOf(o.message).trim();
-  return !!t && !NOISE.test(t);
+  const t = promptText(o);
+  return !!t && !NOISE.test(t) && turnAuthor(o) !== 'harness';
 }
 
 const cap = (s, n) => (s.length > n ? `${s.slice(0, n)}\n…[+${s.length - n} chars]` : s);
@@ -139,9 +139,11 @@ function walk(records, { resultCap, afterUuid, sidechainOk }) {
       continue;
     }
     if (o.isSidechain && !sidechainOk) continue;
-    const t = textOf(o.message).trim();
-    if (!t || NOISE.test(t)) continue;
+    const t = promptText(o);
+    const author = sidechainOk ? null : turnAuthor(o);
+    if (!t || NOISE.test(t) || author === 'harness') continue;
     const launch = sidechainOk ? null : claudeLaunch(launchFacts.facts);
+    if (author === 'program' && opened && launch.how !== 'headless') continue;   // the desktop app's own event, mid-session
     const k = !launch || launch.by === 'user' ? 'user' : launch.how === 'headless' ? 'agent-prompt' : opened ? 'user' : 'brief';
     opened = true;
     items.push({ k, ts: o.timestamp, uuid: o.uuid, text: capScrub(t, 8000) });
