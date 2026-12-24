@@ -10,7 +10,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { scrub, scrubHead } from './scrub.mjs';
-import { claudeFactsCollector, claudeLaunch, promptText, turnAuthor } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, promptText } from './origin.mjs';
+import { turnAuthor } from './tool-typed.mjs';
 
 // Not the user speaking: harness notices, compaction summaries, slash-command echoes, interrupts.
 const NOISE = /^(?:This session is being continued|Caveat: The messages below|<local-command|<command-name|<command-message|<system-reminder>|<task-notification>|<side-sessions-event|<cross-session-message|<agent-message|\[SYSTEM NOTIFICATION|Another Claude session sent a message|Stop hook feedback|\[Request interrupted)/;
@@ -143,8 +144,8 @@ function walk(records, { resultCap, afterUuid, sidechainOk }) {
     const author = sidechainOk ? null : turnAuthor(o);
     if (!t || NOISE.test(t) || author === 'harness') continue;
     const launch = sidechainOk ? null : claudeLaunch(launchFacts.facts);
-    if (author === 'program' && opened && launch.how !== 'headless') continue;   // the desktop app's own event, mid-session
-    const k = !launch || launch.by === 'user' ? 'user' : launch.how === 'headless' ? 'agent-prompt' : opened ? 'user' : 'brief';
+    if (author === 'program' && opened && launch.how !== 'headless') continue;   // an event of the desktop app or a prompt of the user's program, mid-session
+    const k = !launch || launch.by === 'user' ? (author === 'program' ? 'brief' : 'user') : launch.how === 'headless' ? 'agent-prompt' : opened ? 'user' : 'brief';
     opened = true;
     items.push({ k, ts: o.timestamp, uuid: o.uuid, text: capScrub(t, 8000) });
   }

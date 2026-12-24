@@ -72,6 +72,16 @@ export function codexLogs(dirs = codexLogDirs()) {
   return [...found.values()];
 }
 
+/**
+ * The latest time a transcript can have been written to, ms: when it is inside a window, read the log and go by its records.
+ * Codex on Windows leaves the start of the session as mtime, so a chat that went on for hours looks untouched since it was
+ * opened. ctime is the file system's own and no program sets it. A packed log gets the time of the packing, about a week after
+ * its last record: it costs a read there, so this is not the age of a chat. Elsewhere mtime is right, packed or not.
+ */
+export function lastWrite(file, st = fs.statSync(file), platform = process.platform) {
+  return platform === 'win32' && isCodexLog(file) ? Math.max(st.mtimeMs, st.ctimeMs) : st.mtimeMs;
+}
+
 /** Unpacked size from the zstd frame header (RFC 8878, 3.1.1.1), or null when the header does not carry it. */
 function frameSize(head) {
   if (head.length < 18 || head.readUInt32LE(0) !== 0xfd2fb528) return null;

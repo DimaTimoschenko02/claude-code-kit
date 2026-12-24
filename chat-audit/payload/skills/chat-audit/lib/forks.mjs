@@ -36,8 +36,9 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { linesOf, projectFolders } from './discover.mjs';
-import { claudeLaunchOfFile, codexLaunch, promptText, turnAuthor } from './origin.mjs';
-import { codexLogDirs, codexLogs, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
+import { claudeLaunchOfFile, codexLaunch, promptText } from './origin.mjs';
+import { isToolTyped, turnAuthor } from './tool-typed.mjs';
+import { codexLogDirs, codexLogs, lastWrite, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
 const expandHome = (p) => (p && p.startsWith('~') ? path.join(HOME, p.slice(1)) : p);
@@ -197,6 +198,7 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
   let lastAgentTs = null;
   let toolCalls = 0, edits = 0;
   let at = 0;                   // time of the record; one without a date has the time of the record before it
+  let opened = false;
   const pendingAsk = new Map();
 
   const rl = readline.createInterface({ input: fs.createReadStream(file, { encoding: 'utf8' }), crlfDelay: Infinity });
@@ -260,8 +262,10 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     segTexts = [];
     if (!userText || NOISE_PREFIX.test(userText)) continue;
     // the brief of a desktop session has no human origin: skipped as such, it left the user's first reply in its place
-    if (author !== 'user' && !(briefPending && author === 'program')) continue;
-    if (briefPending) {
+    const brief = briefPending || (author === 'program' && !opened);
+    if (author !== 'user' && !(brief && author === 'program')) continue;
+    opened = true;
+    if (brief) {
       briefPending = false;
       if (!early) stats.briefs++;
       if (keepOrphans && !early) pairs.push(buildPair({ stats, project, o, kind: 'brief', agentText: '', agentTs: null, userText, tags: ['agent_brief'], acted: false, toolCalls, edits, uuid: o.uuid }));
@@ -315,7 +319,7 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
   const stats = { session, file, bytes: logBytes(file), started: null, inWindow: false, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
-  let finals = [], comments = [], lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
+  let finals = [], comments = [], prevSaid = '', lastAgentTs = null, toolCalls = 0, edits = 0, at = 0;
   const pendingAsk = new Map();
   for await (const line of logLines(file)) {
     if (line.length < 40) continue;
@@ -356,9 +360,13 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
       (it.phase === 'final_answer' ? finals : comments).push(t);
     } else if (it.type === 'UserMessage') {
       const userText = (it.content || []).filter((b) => b && typeof b.text === 'string').map((b) => b.text).join('\n').replace(SYS_REMINDER, '').trim();
-      const agentText = finals.length ? finals.join('\n') : comments.join('\n');
+      const said = finals.length ? finals.join('\n') : comments.join('\n');
+      finals = []; comments = [];
+      // a prompt of the user's program: the user's next turn still answers the work before it, and the reply if no other came
+      if (isToolTyped(userText)) { prevSaid = said || prevSaid; continue; }
+      const agentText = said || prevSaid;
       const acted = edits > 0;
-      finals = []; comments = []; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
+      prevSaid = ''; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
       if (!userText || early) continue;
       stats.humanTurns++; stats.convChars += userText.length;
       if (!agentText) { stats.pairsNoAgent++; if (!keepOrphans) continue; }
@@ -388,10 +396,6 @@ export function sinceTime(since) {
   return ms;
 }
 
-// Codex on Windows keeps the start of the session as the file's mtime. ctime is the file system's own, no program sets it;
-// a packed or copied log gets a later one, which costs a read and nothing else: the readers go by the records.
-const writtenSince = (st, sinceMs) => Math.max(st.mtimeMs, st.ctimeMs) >= sinceMs;
-
 /** Claude top-level transcripts of the scope that can hold a turn of the window: last written to on/after `since`. */
 export function claudeFiles(scopeName, sinceMs) {
   const files = [];
@@ -400,7 +404,7 @@ export function claudeFiles(scopeName, sinceMs) {
       if (!f.endsWith('.jsonl')) continue;
       const file = path.join(folder, f);
       const st = fs.statSync(file);
-      if (st.size < 2048 || !writtenSince(st, sinceMs)) continue;
+      if (st.size < 2048 || st.mtimeMs < sinceMs) continue;
       files.push(file);
     }
   }
@@ -413,7 +417,7 @@ export function codexFiles(scopeName, sinceMs) {
   const scope = scopeOf(scopeName);
   // archived threads leave sessions/ for archived_sessions/ — still the user's chats
   for (const file of codexLogs(codexLogDirs())) {
-    if (!writtenSince(fs.statSync(file), sinceMs)) continue;
+    if (lastWrite(file) < sinceMs) continue;
     const m = codexMeta(file);
     if (!m || !scope.codexCwd.test(m.cwd || '')) continue;
     out.push({ file, meta: m, launch: codexLaunch(m) });

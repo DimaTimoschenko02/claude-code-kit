@@ -5,9 +5,9 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import zlib from 'node:zlib';
-import { codexLogDirs, codexLogs, logBytes, logLines, logName, openLog } from './codex-log.mjs';
+import { codexLogDirs, codexLogs, lastWrite, logBytes, logLines, logName, openLog } from './codex-log.mjs';
 import { linesOf } from './discover.mjs';
 import { extractAny } from './extract.mjs';
 import { pairsFromCodex } from './forks.mjs';
@@ -99,11 +99,24 @@ test('a cut packed log is an error naming the file, not a shorter log', zstd, as
   await assert.rejects(collect(logLines(file)), /rollout-cut/);
 });
 
+test('the last write of a Codex log on Windows is not the date Codex leaves on the file; every other date is right', () => {
+  const dir = tmp(), old = new Date('2026-01-02T10:00:00Z');
+  const [log, packed, claude] = ['rollout-a.jsonl', 'rollout-b.jsonl.zst', 'c0ffee.jsonl'].map((name) => {
+    const file = path.join(dir, name); fs.writeFileSync(file, 'x'); fs.utimesSync(file, old, old); return file;
+  });
+  const written = (file, platform) => lastWrite(file, fs.statSync(file), platform);
+  for (const file of [log, packed]) {
+    assert.ok(Date.now() - written(file, 'win32') < 60_000, file);
+    assert.equal(written(file, 'linux'), old.getTime());
+  }
+  assert.equal(written(claude, 'win32'), old.getTime());
+});
+
 test('a broken log is reported and does not hide the others', zstd, () => {
   const project = tmp();
   const home = codexHome({ 'sessions/rollout-ok.jsonl.zst': rollout('s-ok', project) });
   fs.writeFileSync(path.join(home, 'sessions/rollout-bad.jsonl.zst'), 'not zstd at all, just text');
-  const script = `import { codexSessions } from ${JSON.stringify(path.join(LIB, 'discover.mjs'))};
+  const script = `import { codexSessions } from ${JSON.stringify(pathToFileURL(path.join(LIB, 'discover.mjs')).href)};
     const errors = []; console.error = (m) => errors.push(m);
     console.log(JSON.stringify({ ids: codexSessions(${JSON.stringify(project)}).map((m) => m.session), errors }));`;
   const got = JSON.parse(execFileSync(process.execPath, ['--input-type=module', '-e', script], { encoding: 'utf8', env: { ...process.env, CODEX_HOME: home } }));
