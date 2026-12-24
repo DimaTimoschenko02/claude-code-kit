@@ -59,7 +59,7 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import os from 'node:os';
 import { projectFolders } from './discover.mjs';
-import { claudeFactsCollector, claudeLaunch } from './origin.mjs';
+import { claudeFactsCollector, claudeLaunch, promptText, turnAuthor } from './origin.mjs';
 
 const DAY = 86400e3;
 const WINDOW = 7 * DAY;
@@ -374,11 +374,15 @@ export function scanTranscripts(project, emit, { scope = 'subtree', since = 0 } 
         const slash = SLASH.exec(text);
         if (slash) emit({ type: 'skill', t, s, name: slash[1] });
         emit({ type: 'session', t, s });
-        if (text.startsWith('<') || text.startsWith('Caveat:')) continue;
+        const said = promptText(o);
+        const author = turnAuthor(o);
+        // a typed turn may open with a tag of its own (<pasted_content>); a slash command's echo is not words
+        if (!said || said.startsWith('Caveat:') || (author === 'user' ? /^<(?:command|local-command)-/ : /^</).test(said)) continue;
+        if (author === 'harness' || (author === 'program' && opened)) continue;
         const launch = claudeLaunch(launchFacts.facts);
         const own = launch.by === 'user' || (launch.how !== 'headless' && opened);
         opened = true;
-        if (own) emit({ type: 'user', t, s, text });
+        if (own) emit({ type: 'user', t, s, text: said });
       } else if (o.type === 'attachment' && o.attachment?.type === 'hook_blocking_error') {
         const a = o.attachment;
         const k = `${s}|${o.timestamp}|${a.blockingError?.command || ''}`;

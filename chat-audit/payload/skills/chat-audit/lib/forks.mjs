@@ -34,7 +34,7 @@ import { pathToFileURL } from 'node:url';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { linesOf, projectFolders } from './discover.mjs';
-import { claudeLaunchOfFile, codexLaunch } from './origin.mjs';
+import { claudeLaunchOfFile, codexLaunch, promptText, turnAuthor } from './origin.mjs';
 import { codexLogDirs, codexLogs, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
@@ -245,13 +245,14 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     }
 
     // a user record that is not a tool result: the human, or something the harness injected in their name
-    const isHuman = o.origin?.kind === 'human';
-    const rawText = textBlocks(c);
-    const userText = rawText.replace(SYS_REMINDER, '').trim();
+    const author = turnAuthor(o);
+    const userText = promptText(o);
     if (segTexts.length) prevSeg = segTexts.join('\n');
     const agentLast = segTexts.length ? segTexts.join('\n') : '';
     segTexts = [];
-    if (!isHuman || !userText || NOISE_PREFIX.test(userText)) continue;
+    if (!userText || NOISE_PREFIX.test(userText)) continue;
+    // the brief of a desktop session has no human origin: skipped as such, it left the user's first reply in its place
+    if (author !== 'user' && !(briefPending && author === 'program')) continue;
     if (briefPending) {
       briefPending = false; stats.briefs++;
       if (keepOrphans) pairs.push(buildPair({ stats, project, o, kind: 'brief', agentText: '', agentTs: null, userText, tags: ['agent_brief'], acted: false, toolCalls, edits, uuid: o.uuid }));

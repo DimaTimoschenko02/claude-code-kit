@@ -161,6 +161,14 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.16.0** (2026-12-24) — whose turn it is, asked in one place. The Claude desktop app opens a typed turn with a
+  `<system-reminder>` block, titles every chat with an `agent-name` record and sends other sessions' briefs in the user
+  role. `extract.mjs` and `facts.mjs` dropped the first as service text, `statements.mjs` took the second for
+  `claude --bg -n` and threw the chat's first turn away as a brief (`--by user` lost the whole session), and briefs counted
+  as the user's words. `origin.mjs` now answers for every reader: `promptText` cuts the blocks, `turnAuthor` reads the
+  record's own fields, a name counts as a launch only before the first prompt. On one laptop's whole history `extract.mjs`
+  got 25 desktop turns back and lost 173 that were not the user's. `turns=` of `discover.mjs sessions` no longer counts
+  notifications and summaries, `effect.mjs` counts typed turns that open with `<pasted_content>`.
 - **1.15.0** (2026-12-22) — prices by model version. `tokens.mjs` priced every Opus at 5/25 and took an unknown model for
   Opus; Opus 5.5 costs 4/20 with cache reads at 0.20, so a week came out 1.7× too dear. `model-prices.json` is the one
   table (checked against the public page, date inside), `model-prices.mjs` prices a call by it: both cache writes apart,

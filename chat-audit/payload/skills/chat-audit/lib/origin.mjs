@@ -1,4 +1,4 @@
-// chat-audit :: origin — who started a session: the user, or an agent / script on their behalf.
+// chat-audit :: origin — who started a session and who wrote a turn: the user, or an agent / script on their behalf.
 //
 // An agent-launched session opens with the agent's brief written in the user role; read as the user's words it
 // fakes statements, corrections and "the user's" work. Later turns in it can still be the user (they attach to a
@@ -8,7 +8,10 @@
 //   entrypoint sdk-* without origin.kind "human"   headless `claude -p` / SDK run                    → agent
 //   agent-setting "claude"                          the agents view's default agent, opened by hand  → user
 //   agent-setting <other>                           a named agent run (`--agent duty` from a timer)   → agent
-//   agent-name without agent-setting                `claude --bg -n <name> "<prompt>"` from a command → agent
+//   agent-name before the first prompt, no setting  `claude --bg -n <name> "<prompt>"` from a command → agent
+//     (a name that comes after it is a title: the desktop app gives one to every chat, /rename to any session)
+//   first prompt sent by a program (turnAuthor)     a desktop session another session started, or a
+//                                                   `claude -p` that inherited the desktop entrypoint → agent
 //   anything else                                   interactive terminal, IDE, phone / Remote Control → user
 // Known miss: a user who types `claude --bg -n x "..."` in a terminal reads as agent.
 //
@@ -21,11 +24,33 @@ import fs from 'node:fs';
 
 export const UI_AGENT = 'claude';   // what the agents view starts when no agent name is typed
 
-/** facts: { entrypoint, humanOrigin, agentSetting, agentName } from the first records of a Claude transcript. */
-export function claudeLaunch({ entrypoint = null, humanOrigin = false, agentSetting = null, agentName = null } = {}) {
+/** The text of a user record without the <system-reminder> blocks the harness and the desktop app put around the words. */
+export function promptText(o) {
+  const c = o.message?.content;
+  const text = typeof c === 'string' ? c
+    : Array.isArray(c) ? c.filter((b) => b?.type === 'text' && typeof b.text === 'string').map((b) => b.text).join('\n') : '';
+  return text.replace(/<system-reminder\b[^>]*>[\s\S]*?<\/system-reminder>/g, '').trim();
+}
+
+/**
+ * Who wrote a user-role text record, by its own fields — the text cannot tell a typed turn from a brief:
+ *   'user'     typed by the human
+ *   'program'  a prompt with no human behind it: `claude -p`, a brief from another session, an event of the desktop app
+ *   'harness'  a notification, a message of another session, a compaction summary
+ *   null       the record does not say (an older transcript, the echo of a slash command) — go by its text
+ */
+export function turnAuthor(o) {
+  if (o.isMeta || o.isCompactSummary) return 'harness';
+  if (o.origin?.kind) return o.origin.kind === 'human' ? 'user' : 'harness';
+  return o.promptSource === 'sdk' || o.hostSaysNotTyped ? 'program' : null;
+}
+
+/** facts: { entrypoint, humanOrigin, agentSetting, agentName, programOpened } from the first records of a Claude transcript. */
+export function claudeLaunch({ entrypoint = null, humanOrigin = false, agentSetting = null, agentName = null, programOpened = false } = {}) {
   if (/^sdk/.test(entrypoint || '') && !humanOrigin) return { by: 'agent', how: 'headless' };
   if (agentSetting) return agentSetting === UI_AGENT ? { by: 'user', how: 'agents-view' } : { by: 'agent', how: `agent=${agentSetting}` };
   if (agentName) return { by: 'agent', how: 'bg-command' };
+  if (programOpened && entrypoint === 'claude-desktop') return { by: 'agent', how: 'desktop-session' };
   if (/^sdk/.test(entrypoint || '')) return { by: 'user', how: 'remote' };
   return { by: 'user', how: entrypoint || 'unknown' };
 }
@@ -44,16 +69,21 @@ export function codexLaunch(meta = {}) {
 
 /** Feed parsed Claude records in order (the head is enough); `facts` is then ready for claudeLaunch. */
 export function claudeFactsCollector() {
-  const facts = { entrypoint: null, humanOrigin: false, agentSetting: null, agentName: null };
+  const facts = { entrypoint: null, humanOrigin: false, agentSetting: null, agentName: null, programOpened: false };
+  let prompted = false;
   return {
     facts,
     take(o) {
       if (o.type === 'agent-setting' && o.agentSetting) facts.agentSetting = o.agentSetting;
-      else if (o.type === 'agent-name' && o.agentName) facts.agentName ??= o.agentName;
+      else if (o.type === 'agent-name' && o.agentName && !prompted) facts.agentName ??= o.agentName;
       else if (o.type === 'user') {
         facts.entrypoint ??= o.entrypoint || null;
         // any human-labelled turn: a meta record can come first and carries no origin
         if (o.origin?.kind === 'human') facts.humanOrigin = true;
+        if (!prompted && !o.isMeta && !o.isSidechain && promptText(o)) {
+          prompted = true;
+          facts.programOpened = turnAuthor(o) === 'program';
+        }
       }
     },
   };
