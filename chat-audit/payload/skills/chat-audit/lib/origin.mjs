@@ -9,11 +9,13 @@
 //   agent-setting "claude"                          the agents view's default agent, opened by hand  → user
 //   agent-setting <other>                           a named agent run (`--agent duty` from a timer)   → agent
 //   agent-name before the first prompt, no setting  `claude --bg -n <name> "<prompt>"` from a command → agent
-//     (a name that comes after it is a title: the desktop app gives one to every chat, /rename to any session)
+//     (a name that comes after it is a title: the desktop app gives one to every chat, /rename to any session;
+//     in a terminal session it still counts, because some `claude --bg` runs are named late)
 //   first prompt sent by a program (turnAuthor)     a desktop session another session started, or a
 //                                                   `claude -p` that inherited the desktop entrypoint → agent
 //   anything else                                   interactive terminal, IDE, phone / Remote Control → user
-// Known miss: a user who types `claude --bg -n x "..."` in a terminal reads as agent.
+// Known miss: a user who types `claude --bg -n x "..."` in a terminal reads as agent, and so does a background chat of
+// theirs that got a name later: its records are the same as those of an agent's run named late.
 //
 // Codex — session_meta.payload: originator "codex_exec" is a prompt delegated by another session; a thread spawned
 // by another thread (thread_source "subagent" / source.subagent) is a sub-agent; a thread an app thread opened with
@@ -75,7 +77,9 @@ export function claudeFactsCollector() {
     facts,
     take(o) {
       if (o.type === 'agent-setting' && o.agentSetting) facts.agentSetting = o.agentSetting;
-      else if (o.type === 'agent-name' && o.agentName && !prompted) facts.agentName ??= o.agentName;
+      else if (o.type === 'agent-name' && o.agentName) {
+        if (!prompted || facts.entrypoint === 'cli') facts.agentName ??= o.agentName;
+      }
       else if (o.type === 'user') {
         facts.entrypoint ??= o.entrypoint || null;
         // any human-labelled turn: a meta record can come first and carries no origin

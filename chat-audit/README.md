@@ -161,6 +161,9 @@ The frequency and drift analysis is a generalized port of three tools built for 
 
 ## Changes
 
+- **1.16.1** (2026-12-24) — a late name still marks an agent's run in a terminal session. 1.16.0 took every name that
+  comes after the first prompt for a title, but some `claude --bg` runs are named late, so their briefs read as the
+  user's words. The order of the records now decides only outside `cli`.
 - **1.16.0** (2026-12-24) — whose turn it is, asked in one place. The Claude desktop app opens a typed turn with a
   `<system-reminder>` block, titles every chat with an `agent-name` record and sends other sessions' briefs in the user
   role. `extract.mjs` and `facts.mjs` dropped the first as service text, `statements.mjs` took the second for
