@@ -69,7 +69,7 @@ Then name the failure; the name selects the form:
 | Shape | A positive contract of the target shape: a template with named fields, or an example labeled illustrative when the output is genuinely format-sensitive. | "Don't be verbose" leaves infinite valid outputs; a contract leaves nothing to negotiate. |
 | Omission | A required, labeled slot in the template. | A forgotten field is visibly empty. |
 | Conditional | A condition keyed to something the agent can check: "if the file is under `X/`". | The agent can check a predicate; it can't check a vibe. |
-| Determinism | Stop writing prose: a hook (hand off to the hookify skill), or a permission rule for a hard block. | Instruction files are advisory. A hook guard is a safety net, not a permission system — a hard block belongs in permission rules. |
+| Determinism | Stop writing prose: a hook (hand off to the skill that owns hooks here), or a permission rule for a hard block. | Instruction files are advisory. A hook guard is a safety net, not a permission system — a hard block belongs in permission rules. |
 
 Emphasis — caps, `IMPORTANT`, `MUST` — is a tested fix for one instruction that a plain sentence observably failed to move, never a first-draft register. When several lines are marked critical the markers carry no information, and an anxious file produces a hedging agent.
 
@@ -103,7 +103,7 @@ Limits: CLAUDE.md under 200 lines — every line is resent on every turn. SKILL.
 
 ### 5. Apply and record
 
-Show the diff with one line of why, get a light OK, apply. Then check that behavior actually shifts — one observation, not a test suite. For a rewrite or a deletion bigger than a line, make that observation a comparison: 2–3 realistic prompts run in parallel subagents, one set given the old text (`git show HEAD:<path>`), one the new. Judge by the transcripts, not only the final answers: a rule that costs wasted turns, a misread step or a ritual tool call shows in the run, while the answers can look the same.
+Apply the edit and name it, with one line of why, in the report. Ask first only when it changes a tool's purpose or the owner's own behaviour, or gives an agent a new duty. Then check that behavior actually shifts — one observation, not a test suite. When the text loads in every session or guards something costly, make that observation a comparison: 2–3 realistic prompts run in parallel subagents, one set given the old text (`git show HEAD:<path>`), one the new. Judge by the transcripts, not only the final answers: a rule that costs wasted turns, a misread step or a ritual tool call shows in the run, while the answers can look the same.
 
 A removal is a hypothesis. If what the rule guarded against comes back, re-add it in its smallest form; don't restore the original.
 
@@ -120,7 +120,7 @@ No signal to name → no line; the commit is the record.
 ## What this skill does not do
 
 - Measured tuning against an eval is a separate job: `/claude-api build-eval`, then `/claude-api hillclimb`.
-- "Must happen every time" rules go to the hookify skill; this skill only diagnoses that a hook is the answer.
+- "Must happen every time" rules go to the skill that owns hooks; this skill only diagnoses that a hook is the answer.
 - It edits instruction prose and structure; it does not invent project content.
 
 ## Project deltas
