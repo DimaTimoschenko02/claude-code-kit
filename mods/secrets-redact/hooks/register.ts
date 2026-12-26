@@ -384,6 +384,23 @@ function hiddenResult(tool: string, e: Record<string, unknown>, note: string): T
 const failNote = (name: string) => `output hidden: secrets-redact failed (${name})`
 
 /**
+ * The tool ran and the hook around it ended before its answer came back. Mostly the engine restarted its hooks: somebody
+ * saved a mod or a kit file, and every session on the machine loses the answers in flight at that moment (26.12: twenty
+ * agents of one session at once, each looking for its own mistake). So the note says what happened and what to do.
+ */
+function lostNote(error: { readonly kind: string; readonly message?: string }): string {
+  const name = errorName(error)
+  if (name !== 'throw') return failNote(name)
+  let why = ''
+  try {
+    if (state.ready && error.message) why = `: ${redact(error.message).slice(0, 200)}`
+  } catch {
+    // the message stays out when it cannot be redacted
+  }
+  return `${failNote(name)}${why}. The hooks restarted while the tool ran (usually somebody saved a mod or a kit file), nothing is wrong with your call. The tool did start: check its effect, or repeat it if it only reads`
+}
+
+/**
  * The redacted answer for a tool call that ran. The result's own record is
  * rewritten; `context` entries a tool attached cannot be (core refuses a hook
  * that drops one), so they are left to the session.append backstop, which sees
@@ -485,7 +502,7 @@ export const register: Register = (on, options) => {
     }
   }).catch(($, e, next) => {
     if (!next.called) return { deny: `secrets-redact failed before the tool ran (${errorName(next.error)}); nothing ran, retry the call` }
-    return hiddenResult(String(e.tool), e as unknown as Record<string, unknown>, failNote(errorName(next.error)))
+    return hiddenResult(String(e.tool), e as unknown as Record<string, unknown>, lostNote(next.error))
   })
 
   // A submission the owner did not type (a Monitor event, a task notification,

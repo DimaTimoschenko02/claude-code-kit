@@ -476,6 +476,15 @@ describe('fail closed', () => {
     expect(w.ran).toEqual(['Bash'])
   })
 
+  test('Bash: when the hook ends while the tool runs, the note says so and names no secret', async ($, on) => {
+    const w = world(on)
+    w.core = () => { throw new Error(`hooks worker ended, DB_PASSWORD=${FAKE.dbPassword}`) }
+    const r = await bash($, w, ENV_FILE)
+    expect(JSON.stringify(r)).not.toContain(FAKE.dbPassword)
+    expect(stdoutOf(r)).toContain('output hidden: secrets-redact failed (throw)')
+    expect(stdoutOf(r)).toContain('The hooks restarted while the tool ran')
+  })
+
   test('Read: when redaction throws, the file content is hidden', async ($, on) => {
     const w = world(on, FAULT)
     w.core = e => readRecord(String(e.file_path), ENV_FILE) as never
