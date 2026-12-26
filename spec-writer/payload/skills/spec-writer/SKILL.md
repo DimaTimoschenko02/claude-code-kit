@@ -55,7 +55,7 @@ the task splits — say so to the owner before the spec grows.
 ## Hand-off and after
 
 The coder gets the spec's path and the project's hand-off rules. It edits only «Deviations». When it stops on a gap,
-the gap is the spec's: fix the spec, re-run the builder check on the changed part, restart that part. The reviewer
+the gap is the spec's: fix the spec, re-run the builder check on the part whose behaviour changed, restart that part. The reviewer
 judges the code against the spec plus «Deviations», and not style.
 
 ## Gotchas
