@@ -215,7 +215,7 @@ async function agentDecision($: Engine, call: { subagent_type?: string; descript
   try {
     // A fork runs on the parent's model by design and is never checked: skip the file reads for it.
     if ((call.subagent_type ?? '').trim().toLowerCase() === 'fork') return { kind: 'pass' }
-    const escalated = hasEscalate(call.description)
+    const escalated = hasEscalate(call)
     const root = await $.session.root()
     const home = await homeDir($)
     const [found, agents, session, priority] = await Promise.all([
@@ -237,7 +237,7 @@ async function agentDecision($: Engine, call: { subagent_type?: string; descript
     if (priority?.mode === 'codex-first' && !escalated) {
       return { kind: 'deny', check: 'subscription', reason: preferenceText(priority) +
         (found.routes?.codexLauncher ? ' Лаунчер: ' + found.routes.codexLauncher : '') +
-        ' Для работы, требующей Claude, укажи escalate: <причина> в description.' }
+        ' Для работы, требующей Claude, укажи escalate: <причина> в description или первой строкой prompt.' }
     }
     return decideAgent(call, found.routes, agents, key => {
       const k = `${session}\u0000${key}`

@@ -533,3 +533,17 @@ describe('resolveBriefPath: only a path every part of which is known', () => {
     expect(resolveBriefPath('/dev/null', 'codex exec "x" < /dev/null', 0, env, '/home/fake', '/home/fake/p')).toBeNull()
   })
 })
+
+test('escalate: opens the prompt as well as the description; bare or quoted further down it raises nothing', () => {
+  const run = (c: { description?: string; prompt?: string }) =>
+    decideAgent({ subagent_type: 'karts-coder', model: 'opus', ...c }, routesOf(KARTS), AGENTS, always).kind
+  expect(run({ description: 'escalate: needs a verdict' })).toBe('pass')
+  expect(run({ description: 'logs', prompt: 'escalate: needs a verdict\nfacts' })).toBe('pass')
+  expect(run({ prompt: '\n  \n  Escalate: needs a verdict\r\nfacts' })).toBe('pass')
+  expect(run({ description: 'logs', prompt: 'facts' })).toBe('deny')
+  expect(run({ description: 'escalate:' })).toBe('deny')
+  expect(run({ description: 'escalate:   ', prompt: 'escalate:\nbecause' })).toBe('deny')
+  expect(run({ prompt: 'facts\nescalate: quoted from the rules' })).toBe('deny')
+  expect(run({ prompt: 'the rule says escalate: <why>' })).toBe('deny')
+  expect(run({ prompt: '> escalate: quoted' })).toBe('deny')
+})

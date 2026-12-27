@@ -2,7 +2,7 @@
 // against the newest rate-limit reading Codex itself wrote, not against what the session remembers.
 // No `$` here; register.ts reads the rollout tails and hands the text in.
 
-import { family, hasEscalate, type AgentCall, type AgentDef, type Decision, type Family, type Route, type Routes } from './routes'
+import { family, hasEscalate, statedReason, type AgentCall, type AgentDef, type Decision, type Family, type Route, type Routes } from './routes'
 
 /** One `rate_limits` reading of the weekly Codex window, as a rollout's token_count event carries it. */
 export type Reading = { at: number; used: number; resetsAt: number | null; reached: boolean }
@@ -55,7 +55,7 @@ function claudeDefault(type: string, routes: Routes | null): boolean {
 
 /**
  * Whether the call is a raise justified by a Codex limit: it runs on Opus or Fable (its `model`, else its
- * frontmatter) or carries `escalate:`, and its description cites a Codex/Sol limit — or its prompt does, unless the
+ * frontmatter) or carries `escalate:`, and its stated reason (description, `escalate:` line of the prompt) cites a Codex/Sol limit — or its prompt does, unless the
  * project routes this role to Claude anyway (a reviewer's prompt may quote such text). A route's own reason for Opus
  * (red verdict after the auto-round, two runs without progress) is left alone. Cheap: two regex tests, no reads.
  */
@@ -64,9 +64,10 @@ export function limitTrigger(call: AgentCall, routes: Routes | null, agents: Age
   if (type.toLowerCase() === 'fork') return null
   const own = agents.find(a => a.name === type)
   const fam = family(call.model) ?? own?.model ?? null
-  const raised = fam === 'opus' || fam === 'fable' || hasEscalate(call.description)
-  if (!raised || ROUTE_REASON.test(call.description ?? '')) return null
-  const cited = mentionsLimit(call.description) || (!claudeDefault(type, routes) && promptMentionsLimit(call.prompt))
+  const reason = statedReason(call)
+  const raised = fam === 'opus' || fam === 'fable' || hasEscalate(call)
+  if (!raised || ROUTE_REASON.test(reason)) return null
+  const cited = mentionsLimit(reason) || (!claudeDefault(type, routes) && promptMentionsLimit(call.prompt))
   if (!cited) return null
   const route = routes?.routes.find(r => r.sol === true && r.agent === type && type !== '') ?? null
   return { type, family: fam, own: own?.model ?? null, route }
@@ -184,7 +185,7 @@ export function limitDecision(t: Trigger, state: CodexState, opusAtLimit = false
       check: 'codex-limit',
       reason: [
         `${SOURCE}: Codex в лимите${until} (${why}), но лимит Codex — не причина для Fable: работа Sol в этом проекте идёт на Opus.`,
-        'Повтори тот же вызов с `model: "opus"` и `escalate: <почему>` в description.',
+        'Повтори тот же вызов с `model: "opus"` и `escalate: <почему>` в description или первой строкой prompt.',
       ].join(' '),
     }
   }

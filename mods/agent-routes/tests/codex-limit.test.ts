@@ -412,3 +412,9 @@ test('parseTail: a command output quoting "rate_limits" is no reading; the cut f
   const state = codexState(parseTail(real, false).readings, [], NOW)
   expect(state.kind).toBe('available')
 })
+
+test('a Codex-limit reason on the prompt opening escalate: line is checked like one in the description', () => {
+  const prompt = 'escalate: Codex out of quota\nreview the diff'
+  expect(limitTrigger({ subagent_type: 'karts-reviewer', description: 'review', prompt }, routesOf(ROUTES), DEFS)).not.toBeNull()
+  expect(limitTrigger({ subagent_type: 'karts-coder', model: 'opus', description: 'part 2', prompt: 'escalate: red verdict after the auto-round\nSol limit earlier' }, routesOf(ROUTES), DEFS)).toBeNull()
+})
