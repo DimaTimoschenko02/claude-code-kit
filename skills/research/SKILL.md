@@ -120,11 +120,3 @@ In chat, give every conclusion with its confidence and sources, the caveats and 
   Synthesis only ever sees extracted claims (capped at `maxClaims`), never full pages.
 - **Iterating on the engine:** `Workflow({name:"research"})` resolves from a registry **cached at session start** — after editing `research.js`, same-session test runs MUST launch via `Workflow({scriptPath:"<abs path to>/.claude/workflows/research.js", args})`; the `name` form only picks up the edit in a fresh session. (Normal usage is unaffected — a new session always loads the current file.)
 - Concurrency is capped at ~16 agents; deep's ~90 calls still finish fast wall-clock, but cost real tokens. Default to lite/normal.
-
-## Changelog (v1→v3)
-
-Design history of the engine (forward-relevant lessons live in Notes above).
-
-- **v1 (2026-06-06)** — режимный движок взамен bundled `/deep-research` (тот гнал ~97 вызовов all-Opus). Введены lite/normal/deep + per-phase model-routing (Haiku/Sonnet/Opus) + adaptive scope-pick в диспетчере.
-- **v2 (2026-06-06)** — 🔴 критбаг: `args` приходил JSON-строкой → режимы молча не применялись (оба первых прогона шли на дефолтах). Фикс `JSON.parse`. + source-gating до фетча (12/20 фетчей были мусором). Замер: ~4.2M ток/прогон, 95% — cache от засасываемых страниц.
-- **v3 (2026-06-07)** — fetch переписан под токен-эффективность: extraction-in-WebFetch (страница не входит в контекст агента — корень ~200k/fetch) + batched fetch. **Измерено: 331k→182k (−45%), per-source 201k→64k (−68%)**, качество сохранено. Урок: тест e2e только через `scriptPath` (`name` кешит скрипт на старте сессии — см. Notes).
