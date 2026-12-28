@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { codexState, limitDecision, limitTrigger, limitUntil, parseTail, retryAt, when, type CodexState, type Trigger } from '../hooks/limit'
+import { codexState, limitDecision, limitTrigger, limitUntil, parseTail, retryAt, UNDATED_MS, when, type CodexState, type Trigger } from '../hooks/limit'
 import { parseRoutes, type AgentDef, type Routes } from '../hooks/routes'
 
 const HOME = '/home/fake'
@@ -428,5 +428,10 @@ test('an error alone is a limit only until the reset its message names', () => {
   expect(limitUntil(limited)).toBe(reset)
   expect(codexState([], [error!], reset)).toMatchObject({ kind: 'available', resetPassed: true })
   expect(retryAt('You’ve hit your usage limit.')).toBe(null)
-  expect(limitUntil(codexState([], [{ ...error!, resetsAt: null }], reset))).toBe(null)
+  // No end named anywhere: believed for two hours, by every reader of this measurement alike.
+  const undated = { ...error!, resetsAt: null }
+  const believed = codexState([], [undated], undated.at + UNDATED_MS - 1)
+  expect(believed.kind).toBe('limited')
+  expect(limitUntil(believed)).toBe(null)
+  expect(codexState([], [undated], undated.at + UNDATED_MS).kind).toBe('available')
 })

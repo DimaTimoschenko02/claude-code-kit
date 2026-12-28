@@ -23,6 +23,8 @@ export const TAIL_MORE_BYTES = 1024 * 1024
 /** Rollout files read per check, newest by mtime first, and the newest day folders they are taken from. */
 export const FILES_MAX = 5
 export const DAYS_MAX = 3
+/** How long a limit that names no end is believed: nothing else would ever end it. */
+export const UNDATED_MS = 2 * 60 * 60 * 1000
 
 const SOURCE = 'agent-routes (a mod the owner installed)'
 
@@ -128,24 +130,18 @@ const newest = <T extends { at: number }>(xs: T[]): T | null => xs.reduce<T | nu
 /**
  * The state the newest evidence gives. A reading at 100% (or marked reached) is a limit until its `resets_at`; once
  * that has passed, Codex counts as available. A run that ended on a limit error after the newest reading is a limit until
- * the reset its message names, else the reading's: an error with no reading beside it would otherwise never end.
+ * the reset its message names, else the reading's; a limit that names no end anywhere is believed for UNDATED_MS.
  */
 export function codexState(readings: Reading[], errors: LimitError[], now: number): CodexState {
   const r = newest(readings)
   const e = newest(errors)
-  const resetPassed = (x: Reading | null) => x !== null && x.resetsAt !== null && x.resetsAt <= now
-  if (e && (!r || e.at > r.at)) {
-    if (e.resetsAt !== null && e.resetsAt <= now) {
-      return { kind: 'available', reading: { at: e.at, used: 100, resetsAt: e.resetsAt, reached: true }, resetPassed: true }
-    }
-    if (e.resetsAt !== null) return { kind: 'limited', reading: r, error: e }
-    return resetPassed(r) ? { kind: 'available', reading: r!, resetPassed: true } : { kind: 'limited', reading: r, error: e }
-  }
-  if (!r) return { kind: 'unknown' }
-  if (r.used >= 100 || r.reached) {
-    return resetPassed(r) ? { kind: 'available', reading: r, resetPassed: true } : { kind: 'limited', reading: r, error: null }
-  }
-  return { kind: 'available', reading: r, resetPassed: false }
+  const failed = e !== null && (r === null || e.at > r.at)
+  if (!failed && r === null) return { kind: 'unknown' }
+  if (!failed && r!.used < 100 && !r!.reached) return { kind: 'available', reading: r!, resetPassed: false }
+  const at = failed ? e!.at : r!.at
+  const ends = (failed ? e!.resetsAt : null) ?? r?.resetsAt ?? at + UNDATED_MS
+  if (ends > now) return { kind: 'limited', reading: r, error: failed ? e : null }
+  return { kind: 'available', reading: { at, used: failed ? 100 : r!.used, resetsAt: ends, reached: true }, resetPassed: true }
 }
 
 const pad = (n: number) => String(n).padStart(2, '0')
