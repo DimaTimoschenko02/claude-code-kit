@@ -193,6 +193,11 @@ The frequency and drift analysis is a generalized port of three tools built for 
   1872 sessions of one machine's projects). `codex-log.mjs` is now the one place that lists Codex logs and reads their
   bytes: packed and unpacked copies are one session, a cut log is reported and skipped, a Node without zstd stops the run
   with the version it needs. `bytes` of a packed session is its unpacked size.
+- **1.18.0** (2026-12-28) — `runs.mjs refresh --view-only`: rebuild `runs.md` from the log and catalogue, without
+  history notes, transcripts or the lock. Why: the vault autosync ran a full measuring refresh on every change of the
+  audit inputs; it outgrew the caller's 2-minute limit, was killed and retried every 30 minutes, about 500 GB of disk
+  reads a day, and no history note was updated after 22.12. `--no-measure` does not fit: it replaces measured effects
+  in the notes with «не мерили».
 - **1.13.0** (2026-12-16) — `deferred.mjs`: every «check later» in one list before recon reads a session — the ledger's
   pending findings plus the places in `deferred.sources` of the config (md sections, dated cards, open infra cases,
   runs.md lenses, effect-watch verdicts), each with due date, check and last decision, flags `overdue` / `no-date` /

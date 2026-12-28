@@ -31,6 +31,7 @@ function fixture(t) {
     machines: { workstation: { hostnames: [hostname().toUpperCase()] } },
   }));
   return {
+    root,
     run: (...args) => spawnSync(process.execPath, [script, ...args], { env, encoding: 'utf8' }),
     runAsync: (...args) => promisify(execFile)(process.execPath, [script, ...args], { env }),
     readRuns: () => readFileSync(log, 'utf8').trim().split('\n').map(JSON.parse),
@@ -83,4 +84,16 @@ test('parallel writers keep both log entries and both columns in the generated v
     f.runAsync('record', '--project', project, '--audit', 'complete', '--items', 'И')));
   assert.deepEqual(f.readRuns().map(row => row.project).sort(), ['alpha', 'beta']);
   assert.match(f.readView(), /\| И \| Качество инструментов \| [\d-]+ · \d+ дн\. · workstation \| [\d-]+ · \d+ дн\. · workstation \|/);
+});
+
+test('refresh --view-only rebuilds the view while a measuring refresh holds the lock, and takes no history options', t => {
+  const f = fixture(t);
+  f.writeLog({ ts: '2026-11-25T00:00:00Z', project: 'mind', machine: 'workstation', audit: 'a', items: ['5'], lenses: [] });
+  const lock = join(f.root, '.claude/state/chat-audit/refresh.lock');
+  writeFileSync(lock, String(process.pid));
+  const result = f.run('refresh', '--view-only');
+  assert.equal(result.status, 0, result.stderr);
+  assert.doesNotMatch(result.stdout + result.stderr, /history|skipped/);
+  assert.match(f.readView(), /2026-11-25/);
+  assert.equal(readFileSync(lock, 'utf8'), String(process.pid));
 });

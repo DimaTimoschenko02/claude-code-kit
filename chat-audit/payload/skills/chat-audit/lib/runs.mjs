@@ -15,7 +15,7 @@ const NOTES_DIR = '01 projects/chat-audit';
 const LEDGER = '.claude/state/chat-audit/ledger.jsonl';
 const USAGE = 'Usage: runs.mjs record --project <id> --audit <name> [--items <comma-separated ids>] '
   + '[--all-mandatory] [--lenses <comma-separated names>] [--report <path>] [--sessions-file <f> | --since <date> [--until <date>] | --days <n>] [--ledger <file>] [--no-measure] '
-  + '| refresh [--project <id>] [--ledger <file>] [--no-measure]';
+  + '| refresh [--project <id>] [--ledger <file>] [--no-measure] | refresh --view-only';
 
 function readOptional(path) {
   try { return readFileSync(path, 'utf8'); }
@@ -265,7 +265,10 @@ function main([command, ...args]) {
   const now = new Date();
   const historyOptions = { project: { type: 'string' }, ledger: { type: 'string' }, 'no-measure': { type: 'boolean' } };
   if (command === 'refresh') {
-    const values = parseArgs({ args, options: historyOptions }).values;
+    const values = parseArgs({ args, options: { ...historyOptions, 'view-only': { type: 'boolean' } } }).values;
+    // The view alone reads the log and the catalogue, no transcripts and no history notes: cheap enough for every change.
+    // No lock: refresh() rechecks its sources, and a measuring run holding the lock must not swallow a new audit run.
+    if (values['view-only']) return refresh(paths, now.toISOString().slice(0, 10));
     const lock = takeLock(root);
     if (!lock) return console.error('runs.mjs: another refresh is running — skipped');
     try {
