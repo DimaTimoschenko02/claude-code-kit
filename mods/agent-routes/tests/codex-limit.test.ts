@@ -2,7 +2,7 @@ import type { On } from 'claude-code'
 import { expect, mock, test } from 'claude-code/testing'
 import type { Engine } from 'claude-code/testing'
 
-import { codexState, limitDecision, limitTrigger, parseTail, when, type CodexState, type Trigger } from '../hooks/limit'
+import { codexState, limitDecision, limitTrigger, limitUntil, parseTail, retryAt, when, type CodexState, type Trigger } from '../hooks/limit'
 import { parseRoutes, type AgentDef, type Routes } from '../hooks/routes'
 
 const HOME = '/home/fake'
@@ -417,4 +417,16 @@ test('a Codex-limit reason on the prompt opening escalate: line is checked like 
   const prompt = 'escalate: Codex out of quota\nreview the diff'
   expect(limitTrigger({ subagent_type: 'karts-reviewer', description: 'review', prompt }, routesOf(ROUTES), DEFS)).not.toBeNull()
   expect(limitTrigger({ subagent_type: 'karts-coder', model: 'opus', description: 'part 2', prompt: 'escalate: red verdict after the auto-round\nSol limit earlier' }, routesOf(ROUTES), DEFS)).toBeNull()
+})
+
+test('an error alone is a limit only until the reset its message names', () => {
+  const [error] = parseTail(limitError('2026-12-03T10:00:00Z'), false).errors
+  const reset = new Date(2026, 11, 3, 23, 3).getTime()
+  expect(error!.resetsAt).toBe(reset)
+  const limited = codexState([], [error!], reset - 1)
+  expect(limited.kind).toBe('limited')
+  expect(limitUntil(limited)).toBe(reset)
+  expect(codexState([], [error!], reset)).toMatchObject({ kind: 'available', resetPassed: true })
+  expect(retryAt('You’ve hit your usage limit.')).toBe(null)
+  expect(limitUntil(codexState([], [{ ...error!, resetsAt: null }], reset))).toBe(null)
 })

@@ -6,8 +6,8 @@ import { family, hasEscalate, statedReason, type AgentCall, type AgentDef, type 
 
 /** One `rate_limits` reading of the weekly Codex window, as a rollout's token_count event carries it. */
 export type Reading = { at: number; used: number; resetsAt: number | null; reached: boolean }
-/** A run that ended on `usage_limit_exceeded`: its time and its error line, one line and bounded. */
-export type LimitError = { at: number; message: string }
+/** A run that ended on `usage_limit_exceeded`: its time, its error line (one line, bounded) and the reset it names. */
+export type LimitError = { at: number; message: string; resetsAt: number | null }
 
 export type CodexState =
   | { kind: 'available'; reading: Reading; resetPassed: boolean }
@@ -78,6 +78,13 @@ const oneLine = (s: string, max: number) => {
   return t.length > max ? `${t.slice(0, max - 1)}…` : t
 }
 
+/** The time in «try again at Dec 27th, 2026 5:05 AM», which Codex prints in the machine's local time; null without one. */
+export function retryAt(message: string): number | null {
+  const m = /try again at ([A-Z][a-z]{2}) (\d{1,2})(?:st|nd|rd|th)?, (\d{4}) (\d{1,2}:\d{2} [AP]M)/.exec(message)
+  const at = m ? Date.parse(`${m[1]} ${m[2]}, ${m[3]} ${m[4]}`) : NaN
+  return Number.isFinite(at) ? at : null
+}
+
 /**
  * Readings and limit errors in one block of a rollout's tail. `partial` drops the first line, cut by the read.
  * Only a line holding the marker is parsed, and only the structural place counts: a command output quoting
@@ -109,7 +116,8 @@ export function parseTail(text: string, partial: boolean): { readings: Reading[]
     }
     const err = p.error as Record<string, unknown> | undefined
     if (err?.codex_error_info === 'usage_limit_exceeded') {
-      errors.push({ at, message: oneLine(String(err.message ?? 'usage limit'), 200) })
+      const message = oneLine(String(err.message ?? 'usage limit'), 200)
+      errors.push({ at, message, resetsAt: retryAt(message) })
     }
   }
   return { readings, errors }
@@ -119,13 +127,18 @@ const newest = <T extends { at: number }>(xs: T[]): T | null => xs.reduce<T | nu
 
 /**
  * The state the newest evidence gives. A reading at 100% (or marked reached) is a limit until its `resets_at`; once
- * that has passed, Codex counts as available. A run that ended on a limit error after the newest reading is a limit.
+ * that has passed, Codex counts as available. A run that ended on a limit error after the newest reading is a limit until
+ * the reset its message names, else the reading's: an error with no reading beside it would otherwise never end.
  */
 export function codexState(readings: Reading[], errors: LimitError[], now: number): CodexState {
   const r = newest(readings)
   const e = newest(errors)
   const resetPassed = (x: Reading | null) => x !== null && x.resetsAt !== null && x.resetsAt <= now
   if (e && (!r || e.at > r.at)) {
+    if (e.resetsAt !== null && e.resetsAt <= now) {
+      return { kind: 'available', reading: { at: e.at, used: 100, resetsAt: e.resetsAt, reached: true }, resetPassed: true }
+    }
+    if (e.resetsAt !== null) return { kind: 'limited', reading: r, error: e }
     return resetPassed(r) ? { kind: 'available', reading: r!, resetPassed: true } : { kind: 'limited', reading: r, error: e }
   }
   if (!r) return { kind: 'unknown' }
@@ -143,6 +156,13 @@ export function when(ms: number): string {
 }
 const pct = (n: number) => `${Math.round(n * 10) / 10}%`
 const cell = (s: string) => oneLine(s, 300)
+
+/** When a limit ends, as far as the evidence says; null when it names no time. */
+export function limitUntil(state: CodexState): number | null {
+  if (state.kind !== 'limited') return null
+  const r = state.reading
+  return state.error?.resetsAt ?? (r && (r.used >= 100 || r.reached) ? r.resetsAt : null)
+}
 
 /**
  * The decision for a triggered call. Codex available → deny, route to Sol. Codex at its limit (or no reading on this
@@ -173,7 +193,8 @@ export function limitDecision(t: Trigger, state: CodexState, opusAtLimit = false
   if (t.route?.keepModelAtLimit && (t.family === t.own || (t.family === 'opus' && t.own === 'fable'))) return { kind: 'pass' }
   const r = state.kind === 'limited' ? state.reading : null
   const err = state.kind === 'limited' ? state.error : null
-  const until = r && r.resetsAt !== null && (r.used >= 100 || r.reached) ? ` до ${when(r.resetsAt)}` : ''
+  const ends = limitUntil(state)
+  const until = ends !== null ? ` до ${when(ends)}` : ''
   const why = state.kind === 'unknown'
     ? 'замеров Codex на этой машине нет'
     : err ? `прогон ${when(err.at)} упал: «${err.message}»` : `замер ${pct(r!.used)} от ${when(r!.at)}`
