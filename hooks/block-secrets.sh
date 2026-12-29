@@ -67,7 +67,10 @@ input_text() {
 #          command hands a quoted string to a shell (ssh, sh -c, su -c, eval, xargs), where quotes are code.
 #   paths: blank heredoc bodies written into a file by cat/tee, existence tests (test -f, [ -s ), and what
 #          hide_names knows to be only a name: listings, exclusion masks, process.env as a search pattern.
+#          A written body is data only if the shell expands nothing in it (quoted delimiter, or no $( and no
+#          backtick) and its << is a real redirection, not one inside a quoted string or a comment.
 #          A letter before .env is no exemption by itself: prod.env and db-creds.env are files.
+#   bodies: only the written heredoc bodies, line structure intact; runs before arguments are flattened.
 #          Residual: grep over a file named exactly process.env.
 data_view() {
   python3 -c '
@@ -97,7 +100,7 @@ LAST_ARG = re.compile(r"\$_\b|\$\{_|!\$")
 
 # The simple commands of a shell text as [start, end, depth, separator before, separator after]. One pass, quotes, comments
 # and heredoc bodies skipped. None when the text does not parse: then nothing is exempt.
-def simple_commands(s):
+def simple_commands(s, openers=None):
     cmds, bodies, pos, start, depth, before, ticks = [], [], 0, 0, 0, "", False
     while True:
         m = SHELL_TOKEN.search(s, pos)
@@ -120,6 +123,8 @@ def simple_commands(s):
             if not word:
                 return None
             bodies.append(word.group(2)); pos = word.end()
+            if openers is not None:
+                openers.add(at)
             continue
         joined = t == "\n" and before in ("|", "|&", "&&", "||") and not s[start:at].strip()
         if not joined:
@@ -199,8 +204,22 @@ def hide_names(s):
     return "".join(reversed(out))
 
 def strip_bodies(keep):
-    return HEREDOC.sub(lambda m: m.group(0) if keep(m.group(1).rstrip(), m.group(4)) else
+    return HEREDOC.sub(lambda m: m.group(0) if keep(m) else
                        m.group(1) + "<<" + m.group(3) + m.group(4) + "\n" + m.group(3), text)
+
+EXPANDS = re.compile(r"(?<!\\)(?:\\\\)*(?:\$\(|`)")
+
+# Without the bodies cat/tee only copy into a file.
+def strip_written():
+    openers = set()
+    if simple_commands(text, openers) is None:
+        return text
+    def keep(m):
+        head, rest = m.group(1).rstrip(), m.group(4)
+        written = WRITER.search(head) or (re.search(r"(?:^|[\s;&|(])cat$", head) and rest.lstrip().startswith(">"))
+        expands = not m.group(2) and EXPANDS.search(m.group(0).partition("\n")[2])
+        return not written or bool(expands) or m.end(1) not in openers
+    return strip_bodies(keep)
 
 def blank_quotes(s):
     out, i = [], 0
@@ -223,9 +242,10 @@ def blank_quotes(s):
             out.append(c); i += 1
     return "".join(out)
 
-if mode == "paths":
-    text = strip_bodies(lambda head, rest: not (WRITER.search(head) or
-                        (re.search(r"(?:^|[\s;&|(])cat$", head) and rest.lstrip().startswith(">"))))
+if mode == "bodies":
+    text = strip_written()
+elif mode == "paths":
+    text = strip_written()
     if not LAST_ARG.search(text):
         text = re.sub(r"(?:\btest|\[\[?)\s+(?:!\s+)?-[efsdrL]\s+\S+", "EXISTS_CHECK", text)
     text = hide_names(text)
@@ -236,7 +256,7 @@ if mode == "paths":
     text = SEARCH.sub(lambda m: m.group(0) if re.search(r"(?:^|\s)(?:-[fgtT]|--(?:file|glob|iglob|type|type-not|type-add|pre|ignore-file|include|exclude|exclude-from|exclude-dir|include-dir))\s+$", m.group(1)) or
                       re.search(r"(?:process|import\.meta)\.env", m.group(2)) else m.group(1) + "\x27\x27", text)
 else:
-    text = strip_bodies(lambda head, rest: bool(SHELL.search(head)))
+    text = strip_bodies(lambda m: bool(SHELL.search(m.group(1).rstrip())))
     if not QUOTED_CODE.search(text):
         text = blank_quotes(text)
 sys.stdout.write(text)
@@ -320,10 +340,13 @@ case "$tool" in
     # runs to this (agent review 09.12): a worktree's test DB could not be migrated.
     scan_cmd="$cmd"
     if [[ "$cmd" == *'.env.example'* || ( "$cmd" == *'.env.test'* && "$cmd" == *'--env-file'* ) ]]; then
-      scan_cmd=$(python3 -c '
+      # Flattening the arguments below loses the line structure heredocs are told apart by, so the bodies
+      # written into files go first; what the command reads from the environment is judged on the original.
+      unwritten=$(data_view bodies "$cmd") || deny "could not separate data from the command"
+      scan_cmd=$(printf '%s\0%s' "$cmd" "$unwritten" | python3 -c '
 import re, shlex, sys
 try:
-    text = sys.stdin.read()
+    original, text = sys.stdin.read().split("\0")
     lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|<>()")
     lexer.whitespace_split = True
     lexer.commenters = ""
@@ -332,7 +355,7 @@ try:
     test_file = r"(?:[A-Za-z0-9_./-]+/)?\.env\.test"
     flag_value = re.compile(r"--env-file(?:-if-exists)?=(" + test_file + ")")
     flag_alone = re.compile(r"--env-file(?:-if-exists)?")
-    reads_env = re.search(r"process\.env|import\.meta\.env|printenv|os\.environ|getenv|(?:^|[\s;&|(])env(?:\s|$)", text)
+    reads_env = re.search(r"process\.env|import\.meta\.env|printenv|os\.environ|getenv|(?:^|[\s;&|(])env(?:\s|$)", original)
     env_files = [t for t in tokens if t.startswith("--env-file")]
     inline_code = any(t in ("-e", "-p", "-pe", "-c", "--eval", "--print", "--input-type=module") for t in tokens)
     allow_test = not reads_env and not inline_code and len(env_files) == 1
@@ -353,7 +376,7 @@ try:
     print(" ".join(out))
 except ValueError:
     sys.exit(1)
-' <<<"$cmd") || deny "could not classify public registry arguments"
+') || deny "could not classify public registry arguments"
     fi
 
     # A variable name that looks like a credential: a known prefix, a PASSWORD/SECRET/TOKEN word, or a
@@ -433,7 +456,12 @@ sys.stdout.write(field.sub("ENV_FIELD_REF", text))
     fi
 
     # Env dumps via interpreter one-liners (no file named, so $SENS misses them)
-    if grep -qE 'jq[[:space:]]+-n[[:space:]]+env|node[[:space:]]+-e[^|]*process\.env|(python3?|py)[[:space:]]+-c[^|]*os\.environ|ruby[[:space:]]+-e[^|]*\bENV\b|php[[:space:]]+-r[^|]*getenv|deno[[:space:]][^|]*Deno\.env' <<<"$cmd"; then
+    # Reading one of these variables shows a path or a mode, never a credential; anything else after
+    # process.env, the bare object included, stays.
+    PLAIN_VARS='LOCALAPPDATA|APPDATA|USERPROFILE|HOME|TEMP|TMP|TMPDIR|PWD|CI'
+    oneliner_cmd=$(sed -E "s/process\.env\.($PLAIN_VARS)([^A-Za-z0-9_\$]|\$)/PLAIN_VAR\2/g" <<<"$cmd") \
+      || deny "could not classify environment variable references"
+    if grep -qE 'jq[[:space:]]+-n[[:space:]]+env|node[[:space:]]+-e[^|]*process\.env|(python3?|py)[[:space:]]+-c[^|]*os\.environ|ruby[[:space:]]+-e[^|]*\bENV\b|php[[:space:]]+-r[^|]*getenv|deno[[:space:]][^|]*Deno\.env' <<<"$oneliner_cmd"; then
       deny "interpreter one-liner dumps the environment"
     fi
 
@@ -452,8 +480,14 @@ sys.stdout.write(field.sub("ENV_FIELD_REF", text))
       deny "command echoes a secret-like variable"
     fi
 
-    # claude mcp list without grep filter — known leak vector
-    if grep -qE 'claude[[:space:]]+mcp[[:space:]]+list' <<<"$cmd" && ! grep -qE 'claude[[:space:]]+mcp[[:space:]]+list[^|]*\|[^|]*grep' <<<"$cmd"; then
+    # claude mcp list without a filter — known leak vector. Besides grep, one exact filter is known to print
+    # the server name only: the first field of awk, with nothing else in the program or after it.
+    mcp_cmd="$cmd"
+    if grep -qE 'claude[[:space:]]+mcp[[:space:]]+list' <<<"$cmd"; then
+      mcp_cmd=$(perl -0pe 's/claude[ \t]+mcp[ \t]+list(?:[ \t]+2>(?:&1|\/dev\/null))?[ \t]*\|[ \t]*awk(?:[ \t]+-F[ \t]?(?::|\x27:\x27))?[ \t]+\x27\{[ \t]*print[ \t]+\$1[ \t]*\}\x27(?=[ \t]*(?:\z|[;\n]|&&|\|\||\|[ \t]*head\b))/MCP_NAMES/g' <<<"$cmd") \
+        || deny "could not classify the mcp listing"
+    fi
+    if grep -qE 'claude[[:space:]]+mcp[[:space:]]+list' <<<"$mcp_cmd" && ! grep -qE 'claude[[:space:]]+mcp[[:space:]]+list[^|]*\|[^|]*grep' <<<"$mcp_cmd"; then
       deny "claude mcp list without grep filter — past leak vector"
     fi
 

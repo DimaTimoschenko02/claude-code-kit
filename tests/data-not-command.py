@@ -63,6 +63,15 @@ ALLOWED = [
     "sed -n '/process.env/p' a.ts | head",
     "ls -l .env # it's here",
     '{ echo a; }; ls .env',
+    # 28.12 refusals on commands that read nothing. Ignore patterns naming the public registry, in written files.
+    "cat > README.md <<'EOF'\n# Notes, run `git pull`\nEOF\ncat > .gitignore <<'EOF'\n# Local settings and credentials\n.env\n.env.*\n!.env.example\nEOF\ngit add -A; git diff --cached --stat",
+    "cat <<EOF > .gitignore\n.env\n!.env.example\n\\$(cat .env) stays literal\nEOF",
+    # The mcp listing cut down to server names.
+    "if command -v claude >/dev/null; then claude mcp list |awk -F: '{print $1}' |head -25; fi",
+    "claude mcp list 2>/dev/null | awk '{print $1}'",
+    # One listed, non-secret variable in a one-liner.
+    "node -p \"require('os').freemem()/2**30\"; node -e \"const fs=require('fs');console.log(fs.readFileSync(process.env.LOCALAPPDATA+'/Temp/o.log','utf8').length)\"",
+    "node -e 'console.log(process.env.HOME, process.env.TEMP)'",
 ]
 BLOCKED = [
     # The same words next to a real read: names handed on, code that runs and prints the environment, files named *.env.
@@ -315,6 +324,37 @@ BLOCKED = [
     "rg -f '.env' src",
     "rg --hidden -g '.env*' PASSWORD",
     "grep -r --include '*.env' TOKEN .",
+    # The same shapes with a real read in them.
+    "cat > .gitignore <<'EOF'\n.env\n!.env.example\nEOF\ncat .env",
+    "cat > f <<'EOF'\n!.env.example\nEOF\ncat .env.test",
+    "cat > f <<'EOF'\n!.env.example\nEOF\nnode --env-file=.env.test -e 1",
+    "cat > f.js <<'EOF'\nconsole.log(process.env)\nEOF\nnode --env-file=.env.test f.js .env.example",
+    "cat > f <<EOF\n$(cat .env)\nEOF",
+    "cat > f <<EOF\n`cat .env`\nEOF",
+    "cat > f <<EOF\n!.env.example\n$(cat .env)\nEOF",
+    "cat > f <<'EOF'; bash <<'RUN'\n.env.example\nEOF\ncat .env\nRUN",
+    "echo \"cat > f <<EOF\"\ncat .env\nEOF",
+    "echo \"x; cat > f <<EOF\"\ncat .env\nEOF",
+    "# cat > f <<EOF\ncat .env\nEOF",
+    "bash <<'EOF'\ncat .env\n# .env.example\nEOF",
+    "claude mcp list",
+    "claude mcp list | awk '{print}'",
+    "claude mcp list | awk '{print $0}'",
+    "claude mcp list | awk '{print $1, $2}'",
+    "claude mcp list | awk '{print $1}; {print}'",
+    "claude mcp list | awk -F'#' '{print $1}'",
+    "claude mcp list | tee /tmp/m | awk '{print $1}'",
+    "claude mcp list | awk '{print $1}' /dev/null -; claude mcp list",
+    "claude mcp list | awk -F: '{print $1}'; claude mcp list",
+    "node -p process.env",
+    "node -p process.env.API_TOKEN",
+    "node -e 'console.log(process.env)'",
+    "node -e 'console.log(process.env.HOME, process.env)'",
+    "node -e 'console.log(process.env.HOMEX)'",
+    "node -e 'console.log(process.env.HOME_TOKEN)'",
+    "node -e 'console.log(process.env.API_TOKEN)'",
+    "node -e 'console.log(process.env.HOME + process.env.DB_PASS)'",
+    "node -e 'console.log(process.env[\"X\"])'",
 ]
 
 failures = []
