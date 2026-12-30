@@ -21,7 +21,7 @@ could not prove at the source is marked `гипотеза` / `hypothesis`, never
 was tried: whether a script exists, where a check lives, what a command does with an input are settled by reading
 `package.json`, the script or the tool's own code, not left to the author as a hypothesis.
 
-Report five things, in the spec's own language:
+Report six things, in the spec's own language:
 
 1. **Questions** — places where you would have to choose and the choice changes what gets built: a design choice the
    spec leaves to you (how a class is registered, where validation lives, one schema or hand checks), behaviour on
@@ -36,11 +36,6 @@ Report five things, in the spec's own language:
 3. **Inputs nobody tests** — at most five inputs or states the spec implies (from the data shape, existing callers,
    neighbouring features, what a re-run or a partial failure leaves behind) that no acceptance line and no «where it
    bites» line pins with a test. Name the input and what a reasonable user would expect to happen.
-   A check that guards an automatic or money action is read together with everyone who writes what it reads: `git grep`
-   the writers of each input (a setting, a mapping, a discount, a draft) and name the lock both sides take. A writer
-   under another lock, or a worker that goes on after losing its own, is a `блокер`: three specs passed as clean here and
-   review found that race in the finished code.
-
 4. **Asks read narrower than their words** — when the task card quotes the requester's asks (the spec's «Outcome»
    names their ids), open the card and set each quote beside what the spec builds. A spec that serves a narrower or
    different reading than the words — another screen, one entry point of several, the example taken as the whole
@@ -52,6 +47,15 @@ Report five things, in the spec's own language:
    then each part of the spec against them. List a spec line that does what a rule forbids or skips what a rule
    prescribes: the rule quoted word for word with its `path`, then the spec line. Leave out what a lint, census or
    other check named in that file already fails on by itself, and a rule only the code's style can break.
+
+6. **Writers and locks** — always present, under exactly this heading (`Писатели и замки` in a Russian or Ukrainian
+   spec). One table row for every value the spec reads and then acts on: writes, charges, reserves, or shows a person to
+   confirm. `value | who else writes it, with paths (git grep) | what keeps both sides on one state: the lock both take, one
+   snapshot, a version compared at the write | what an old tab, a second click and a repeat after a failure do`. A sync, a
+   background job, a person in another tab and the other system whose rows we mirror are writers too; a list or preview built
+   from several queries is read from one snapshot or it is a row. Nothing in the third column → a `блокер`. The spec acts on
+   nothing it reads → the heading and one line saying why. Five of nine specs handed over as clean came back from review with
+   the row that was never written down.
 
 On a re-check the caller names the changed sections and gives the diff since your last check. Check those sections,
 and follow each changed rule into every other part that depends on it — a changed rule checked only where it was

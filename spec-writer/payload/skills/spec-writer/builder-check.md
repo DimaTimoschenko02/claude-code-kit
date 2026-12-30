@@ -9,7 +9,7 @@ signature, a contract, data read or written, an input and its result, an accepta
 call: name the changed sections, give `git diff <checked-sha>..HEAD -- <spec>` and the path of the previous report. A
 wording, link or layout edit gets no re-check; unsure which it is → it changes what gets built.
 
-Its report opens with the count of blockers and has five lists — questions, lines the code contradicts, inputs nobody tests, asks read narrower than
+Its report opens with the count of blockers and has six parts — questions, lines the code contradicts, inputs nobody tests, the table of writers and locks, asks read narrower than
 their words, breaks of a written project rule. Sort every item:
 
 - **Answered already** — by the conversation, the card or the code. Write the answer into the spec; the coder will not
