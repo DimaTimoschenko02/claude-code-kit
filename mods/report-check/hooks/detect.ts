@@ -4,10 +4,11 @@
 // and blockquotes is somebody else's words (a brief, a log line, a rule being discussed) and never triggers a rule.
 // The patterns were tuned on 1749 real reports of named agents (hand-backs and turn-ending texts, 2026-11..12).
 
-export type Rule = 'stub' | 'unchecked'
+export type Rule = 'stub' | 'unchecked' | 'slot'
 /** `wait`: the report waits for background work; `pointer`: a hand-back that only points at text it does not carry. */
-export type Kind = 'wait' | 'pointer' | 'unchecked'
-export type Finding = { rule: Rule; kind: Kind; lines: string[] }
+export type Kind = 'wait' | 'pointer' | 'unchecked' | 'slot'
+/** `hint` (slot): what goes under the missing heading, for the agent alone. */
+export type Finding = { rule: Rule; kind: Kind; lines: string[]; hint?: string }
 /** How the report reached the check: the hand-back tool's message, or the text a turn ended with. */
 export type Via = 'handback' | 'stop'
 
@@ -107,12 +108,26 @@ const ERROR = new RegExp(
   'i',
 )
 
-/** The step would change something, or a rule forbids it: a closed door that prints no error. */
-const FORBIDDEN =
-  /(?<![а-яё])(меняет|изменит|изменил[аои]?\s+бы|перезапишет)(?!\s+ли)\s+([^\s.;]+\s+){0,2}(состояни|рабоч|данны|файл|окружени)|(?<![а-яё])(шл[её]т|отправит|отправляет)(?!\s+ли)\s+([^\s.;]+\s+)?(сообщени|письм)|(?<![а-яё])побоч(к[аи]|н\S+\s+эффект)|(?<![а-яё])запрещ[её]н[аоы]?(?![а-яё]|\s+ли)|(правил[оа]|бриф|устав|задание|инструкция)\s+([^\s.;]+\s+)?запреща[ею]т/i
+const anyOf = (parts: readonly RegExp[]): RegExp => new RegExp(parts.map(r => r.source).join('|'), 'i')
+
+/** The step would change something, or a rule or the assignment forbids it: a closed door that prints no error. */
+const FORBIDDEN = anyOf([
+  /(?<![а-яё])(меняет|изменит|изменил[аои]?\s+бы|перезапишет)(?!\s+ли)\s+([^\s.;]+\s+){0,2}(состояни|рабоч|данны|файл|окружени)/,
+  /(?<![а-яё])(шл[её]т|отправит|отправляет)(?!\s+ли)\s+([^\s.;]+\s+)?(сообщени|письм)/,
+  /(?<![а-яё])побоч(к[аи]|н\S+\s+эффект)/,
+  /(?<![а-яё])запрещ[её]н[аоы]?(?![а-яё]|\s+ли)/,
+  /(правил[оа]|бриф|устав|задани[ея]|задача|инструкция)\s+([^\s.;]+\s+)?запре(ща[ею]т|тил[аои]?)(?![а-яё])/,
+  /по\s+([а-яё]+\s+)?запрету\s+(задани|бриф|задач|правил|вызов|владельц)/,
+  /(?<![а-яё])(закрыт|исключ[её]н)[аоы]?\s+(правилами|условиями|условием|заданием|брифом)/,
+  /по\s+правилам\s+(сессии\s+)?не\s+[а-яё]+ть(?![а-яё])/,
+  /[(—–:,]\s*(это\s+)?правил[оа]\s+(этой\s+)?сессии/,
+])
 
 /** «Команду не запускал, файл не создавал»: a reader says it did not act on a command it met in a log or a page. */
 const NOT_ACTED = /команд[уы]\s+(я\s+)?не\s+запускал[^.;]{0,120}(?<![а-яё])не\s+(создавал|менял|удалял|отправлял)(?![а-яё])/i
+
+/** «Для числа X не требуется»: the asked figure stands without the place. «Для ответа не нужен» closes any gap: no reason. */
+const NOT_NEEDED_FOR = /(?<![а-яё])для\s+(этого\s+)?(числа|суммы|пункта)(?![а-яё])[^.;,()]{0,40}\sне\s+(требуется|нуж[а-яё]+)/
 
 /**
  * The assignment left it out, in the assignment's words. «По условию» alone may be a filter's condition and «по
@@ -120,17 +135,49 @@ const NOT_ACTED = /команд[уы]\s+(я\s+)?не\s+запускал[^.;]{0,1
  */
 const SCOPE = new RegExp(
   [
-    /(?<!не\s)по\s+(условию|заданию|брифу|инструкции)\s+(задачи|задания|вопроса|брифа|не\s+нуж)/,
+    /(?<!не\s)по\s+(условию|заданию|брифу|инструкции)\s+(задачи|задания|вопроса|брифа|вызова|не\s+нуж)/,
     /(не\s+[а-яё]+(л|лись|лось)\s+|[—–(,:]\s*)по\s+(условию|заданию|брифу|инструкции)(?=\s*([.;,)]|$))/,
     /как\s+(ты\s+)?просили?(?![а-яё])/,
     /(?<![а-яё])не\s+(просили?|спрашивали?)(?![а-яё]|\s+[а-яё]+ть(?![а-яё]))/,
-    /вне\s+(задания|брифа|вопроса|([^\s.;]+\s+)?источников\s+вопроса)(?![а-яё])/,
-    /не\s+входил[оаи]?\s+в\s+(задани|бриф|вопрос|\d+\s+вопрос)/,
+    /вне\s+(задания|задачи|брифа|вопроса|([^\s.;]+\s+)?источников\s+вопроса)(?![а-яё])/,
+    // «вне охвата крона» names a thing's own reach, not the assignment's
+    /(?<![а-яё])вне\s+охвата(?=\s*([.:;,)*]|$)|\s+(задани|задач|вопрос|бриф))/,
+    /не\s+входил[оаи]?\s+в\s+(задани|бриф|вопрос|\d+\s+вопрос)|в\s+(задание|бриф|вопрос|этот\s+(вопрос|разбор))\s+не\s+входил/,
+    /к\s+(вопросу|заданию|задаче|брифу)\s+не\s+относ/,
+    /в\s+вопрос(е|ах)\s+(этого|об\s+этом)\s+не(т|\s+было)(?![а-яё])/,
+    /по\s+(заданию|брифу)\s+((я|это|его|её|их)\s+)?не\s+(смотрел|открывал|читал|запускал)(?![а-яё])/,
+    /не\s+[а-яё]+л\s+по\s+(заданию|брифу)\s*:/,
+    /по\s+(заданию|брифу|вопросу)\s*[—–-]?\s*только(?![а-яё])/,
+    /по\s+(вашему|твоему)\s+(указанию|заданию|запрету|условию)/,
+    // the assignment's own words about how far to go
+    /(?<![а-яё])(задание|задача|бриф|вопрос)\s+(велел[оа]?|просил[оа]?|разреша(л[оа]?|ет)|называл[оа]?)\s+([^\s.;]+\s+){0,3}?(только|лишь|без\s+(замер|запуск|прогон|данны|баз|прод|сет)|не\s+(трогать|открывать|смотреть|читать|запускать|ходить|проверять|мерить))/,
+    /(?<![а-яё])(вопрос|задание|задача|бриф)\s+(этого\s+)?не\s+треб(овал[оа]?|ует)\s+(данны|замер|прод|баз|запуск|прогон|код|этого)/,
+    /(?<![а-яё])вопросы?\s+([^\s.;,]+\s+)?не\s+про\s/,
+    /([(—–:,]|потому\s+что)\s*(вопрос|задача|задание)\s+(только\s+)?(про|о)\s+(код|прод|данны|решени)(?![^.;,()—–]*\sне\s+(провер|смотр|откр|чита|запуск|свер))/,
+    NOT_NEEDED_FOR,
   ]
     .map(r => r.source)
     .join('|'),
   'i',
 )
+
+/** «Файл с секретами»: a reader opens none. */
+const SECRET = /(?<![а-яё])файл\s+(с\s+секретами|секретный)(?![а-яё])|секретный\s+файл|\(\s*секрет(ы|ный)?\s*[,)]/i
+/** «Строка с хешем есть в логе, значение не читал»: how the reader handled a secret, not a place it skipped. */
+const ABOUT_SECRET = /секрет|парол|токен|хеш/i
+const SECRET_VALUE = /(значени[ея]\s+((секрет|парол|токен|хеш)[а-яё]*\s+)?(я\s+)?)не\s+(читал|открывал|смотрел)(?![а-яё])/gi
+
+/** «Это его оговорка, я её не проверял», «в карточке сказано, что … не проверено»: somebody else's gap, told as theirs. */
+const REPORTED = anyOf([
+  /(?<![а-яё])(его|её|их|агента|автора|ревьюера|сессии)\s+оговорк[аи]\s*([.;)]|$|,?\s*((и|но)\s+)?((я|сам)\s+)?(её|их|это)\s+не\s)/,
+  /(отч[её]т|карточк|агент|ревьюер|сесси|кейс)[а-яё]*\s+([^\s.;]+\s+)?(пишет|сказано|говорит|сообщает|сообщил[а]?|написал[а]?|отметил[а]?)\s*(:|,?\s*что)\s+([^\s.;,]+\s+){0,5}не\s+проверено/,
+])
+
+/** «Ничего из заданного не осталось не проверено»: no gap, unless it goes on with «кроме …». */
+const NOTHING_LEFT = /(?<![а-яё])(ничего|ни\s+одн[а-яё]+)\s[^.;,]*не\s+остал[а-яё]+\s[^.;,]*не\s+проверено(?![^.;]*(?<![а-яё])кроме)/i
+
+/** «Ничего не запускал»: names no place, says how the reader worked. */
+const RAN_NOTHING = /(?<![а-яё])ничего\s+(я\s+)?не\s+запускал(?=\s*([.,:;)]|$|[—–]|и\s+не\s+[а-яё]+л\s*([.,;)]|$)))/gi
 
 /** «Тесты не запускал»: a reader runs no tests or builds, so the words say how it read, not what it skipped. */
 const RUNS = '(тест(ы|ов)?|сборк[иу])(?![а-яё])'
@@ -139,29 +186,51 @@ const NOT_A_RUNNER = new RegExp(`(?<!\\sи\\s)(?<![а-яё])(${RUNS}\\s+и\\s+)?
 /** «Не проверял, что скрипт меняет файлы»: the clause names the gap, it gives no reason. */
 const OBJECT = /(не\s+провер[а-яё]+|не\s+(?:смотрел|сверял|мерил)),?\s+(?:что|как(?!\s+(?:ты\s+)?просил)|как(?:ой|ая|ие|ое|ую)|кто|где|когда|почему|зачем|чем|сколько|[^\s,]+\s+ли)(?![а-яё])[^—–:(;,]*/gi
 
-/** The clauses of a line: sentences and what «;» parts, but not inside brackets. */
-const clauses = (s: string): string[] => s.split(/(?<=[.!?])\s+(?=[^а-яёa-z]|$)|;\s+(?![^()]*\))/)
+/** A clause that only gives the reason of the one before: «Не читал. Причина: …», «не читал; для числа X не требуется». */
+const GOES_ON = new RegExp(`^[\\s*_]*(причина\\s*:|закрыто\\s+правил|${NOT_NEEDED_FOR.source})`, 'i')
+
+/** The clauses of a line: sentences and what «;» parts, but not inside brackets; a reason joins the clause it explains. */
+function clauses(s: string): string[] {
+  const out: string[] = []
+  for (const c of s.split(/(?<=[.!?])\s+(?=[^а-яёa-z]|$)|;\s+(?![^()]*\))/)) {
+    const last = out.at(-1)
+    if (last !== undefined && GOES_ON.test(c)) out[out.length - 1] = `${last} ${c}`
+    else out.push(c)
+  }
+  return out
+}
 
 /** A reason in the clause's own words: the scope anywhere; a ban or a side effect after the verb it explains. */
 function isReasoned(clause: string): boolean {
   const s = clause.replace(OBJECT, '$1 ')
   const at = Math.max(0, /поэтому/i.test(s) ? 0 : s.search(UNCHECKED))
-  return SCOPE.test(s) || NOT_ACTED.test(s) || FORBIDDEN.test(s.slice(at))
+  return SCOPE.test(s) || NOT_ACTED.test(s) || SECRET.test(s) || REPORTED.test(s) || NOTHING_LEFT.test(s) || FORBIDDEN.test(s.slice(at))
+}
+
+/** «Вне охвата: A не запускал; B не открыл»: the reason stands before the colon and covers every place of the sentence. */
+const isScopeHead = (clause: string): boolean => {
+  const head = /^[^:]{0,60}:/.exec(clause)?.[0]
+  return head !== undefined && SCOPE.test(head)
 }
 
 /** «Не проверял: A — вне задания; B»: B is a place too unless it says something of its own. */
-const LIST = /не\s+провер[а-яё]+[^—–:;.]{0,30}:\s/i
+const LIST = /(?<![а-яё])не\s+(провер[а-яё]+|открывал|открыл|смотрел|читал|запускал|сверял|мерил)(?![а-яё])[^—–:;.]{0,30}:\s/i
 const SAYS_SOMETHING = /\s[—–-]\s|[(:]|(?<![а-яё])(есть|нет|только)(?![а-яё])/i
 
-/** Whether a line still holds a gap once «тесты не запускал» is taken out and every explained clause let through. */
-function hasGap(bare: string): boolean {
+/** The clause that still holds a gap once «тесты не запускал» is taken out and every explained one let through. */
+function gapOf(bare: string): string | null {
   let inList = false
-  for (const c of clauses(bare.replace(NOT_A_RUNNER, ' '))) {
+  let isCovered = false
+  for (const raw of clauses(bare.replace(NOT_A_RUNNER, ' ').replace(RAN_NOTHING, ' '))) {
+    const c = ABOUT_SECRET.test(raw) ? raw.replace(SECRET_VALUE, '$1') : raw
     const says = UNCHECKED.test(c)
-    if ((says || (inList && !SAYS_SOMETHING.test(c) && /[\wа-яё`]/i.test(c))) && !isReasoned(c)) return true
-    inList = LIST.test(c) || (inList && !says && !/[.!?]\s*$/.test(c))
+    isCovered = isCovered || isScopeHead(c)
+    if (!isCovered && (says || (inList && !SAYS_SOMETHING.test(c) && /[\wа-яё`]/i.test(c))) && !isReasoned(c)) return c
+    const isEnd = /[.!?]\s*$/.test(c)
+    isCovered = isCovered && !isEnd
+    inList = !isEnd && (LIST.test(c) || (inList && !says))
   }
-  return false
+  return null
 }
 
 /** «Дверь закрыта (ниже)»: the error stands further down the report. */
@@ -190,7 +259,17 @@ const LOOKED = /не\s+наш[её]л|не\s+найден|(?<!не\s)(?<![а-я�
 
 /** A place listed under a label: the whole line is one gap unless it says why, or what the search was. */
 const isClosedPlace = (l: { raw: string; bare: string }, mixed: boolean): boolean =>
-  ERROR.test(l.raw) || NOTHING.test(l.bare) || (UNCHECKED.test(l.bare) ? !hasGap(l.bare) : isReasoned(l.bare) || (mixed && LOOKED.test(l.bare)))
+  ERROR.test(l.raw) || NOTHING.test(l.bare) || (UNCHECKED.test(l.bare) ? gapOf(l.bare) === null : isReasoned(l.bare) || (mixed && LOOKED.test(l.bare)))
+
+/** A gap's line as quoted to the agent, the caller and the log: whole when short, else the part around the gap. */
+function place(l: { raw: string; bare: string }): string {
+  const flat = l.raw.replace(/\s+/g, ' ').trim()
+  const gap = gapOf(l.bare) ?? ''
+  const m = UNCHECKED.exec(gap)
+  const words = m === null ? '' : gap.slice(Math.max(0, m.index - 12), m.index + m[0].length).replace(/\s+/g, ' ')
+  const at = words !== '' && flat.includes(words) ? flat.indexOf(words) : flat.search(UNCHECKED)
+  return flat.length <= 200 || at <= 120 ? clip(flat) : clip(`…${flat.slice(at - 100)}`)
+}
 
 export function findUnchecked(text: string): Finding | null {
   const lines = proseLines(text)
@@ -205,31 +284,56 @@ export function findUnchecked(text: string): Finding | null {
       for (let j = i + 1; j < lines.length; j++) {
         const next = lines[j] ?? { raw: '', bare: '' }
         if (next.bare.trim() === '' || /^\s*(#|\*\*[^*]+\*\*\s*$)/.test(next.bare)) break
-        if (!isClosedPlace(next, mixed)) places.push(clip(next.raw))
+        if (!isClosedPlace(next, mixed)) places.push(place(next))
         i = j
       }
       continue
     }
-    if (ERROR.test(raw) || !hasGap(bare)) continue
+    if (ERROR.test(raw) || gapOf(bare) === null) continue
     // a list item may carry its error on a wrapped line below: indented, or going on with an unfinished sentence
     const next = lines[i + 1]
     const isWrapped = next !== undefined && next.bare.trim() !== '' && !isItem(next.bare) && (/^\s/.test(next.raw) || !/[.!?]\W*$/.test(bare))
     if (isWrapped && ERROR.test(next.raw)) continue
     if (BELOW.test(bare) && lines.slice(i + 1).some(l => ERROR.test(l.raw))) continue
-    places.push(clip(raw))
+    places.push(place({ raw, bare }))
   }
   return places.length === 0 ? null : { rule: 'unchecked', kind: 'unchecked', lines: places }
 }
 
-// --- both ---------------------------------------------------------------------------------------------------------------
+// --- slot (a named agent's required section) ---------------------------------------------------------------------------
+
+/** A section the reports of `agent` must carry: under any of `headings`; `hint` says what goes there. */
+export type Slot = { agent: string; headings: string[]; hint: string }
+
+/** `agent: heading | heading = what goes under it`, one per line; a line without a heading is skipped. */
+export function parseSlots(text: string): Slot[] {
+  return text.split('\n').flatMap((line): Slot[] => {
+    const m = /^\s*([^\s:]+)\s*:\s*([^=]+?)\s*(?:=\s*(.*?)\s*)?$/.exec(line)
+    const headings = (m?.[2] ?? '').split('|').map(h => h.trim()).filter(h => h !== '')
+    return m === null || headings.length === 0 ? [] : [{ agent: m[1] ?? '', headings, hint: m[3] ?? '' }]
+  })
+}
+
+/** Whether a line of the report is one of the headings: `#`, bold or numbered, or the words opening a line of their own. */
+export function hasSection(text: string, headings: readonly string[]): boolean {
+  const wanted = headings.map(h => h.toLowerCase())
+  return proseLines(text).some(({ raw }) => {
+    const line = raw.replace(/\s+/g, ' ').trim().toLowerCase()
+    const heading = /^#{1,6} (.*)$/.exec(line)?.[1] ?? /^(?:[-+*] |\d+[.)] )?(?:\*\*|__)(.+?)(?:\*\*|__)/.exec(line)?.[1]
+    const open = line.replace(/^(?:[-+*] |\d+[.)] )?/, '')
+    return wanted.some(w => heading?.includes(w) === true || (open.startsWith(w) && !/^[a-zа-яё]/.test(open.slice(w.length))))
+  })
+}
+
+// --- all ----------------------------------------------------------------------------------------------------------------
 
 const clip = (s: string): string => {
   const t = s.replace(/\s+/g, ' ').trim()
   return t.length <= 200 ? t : `${t.slice(0, 199)}…`
 }
 
-/** The rules a report breaks, in a fixed order: stub first (a stub has nothing else to check). */
-export function findings(text: string, o: { via: Via; rules: readonly Rule[]; isReader: boolean }): Finding[] {
+/** The rules a report breaks, in a fixed order: stub first (a stub has nothing else to check, its rule on or off). */
+export function findings(text: string, o: { via: Via; rules: readonly Rule[]; isReader: boolean; slot?: Slot }): Finding[] {
   const out: Finding[] = []
   if (o.rules.includes('stub')) {
     const s = findStub(text, o.via)
@@ -239,7 +343,21 @@ export function findings(text: string, o: { via: Via; rules: readonly Rule[]; is
     const u = findUnchecked(text)
     if (u !== null) out.push(u)
   }
+  if (o.slot !== undefined && findStub(text, o.via) === null) {
+    const s = findSlot(text, o.slot)
+    if (s !== null) out.push(s)
+  }
   return out
+}
+
+/** The missing section, by its headings. */
+export function findSlot(text: string, slot: Slot): Finding | null {
+  return hasSection(text, slot.headings) ? null : { rule: 'slot', kind: 'slot', lines: [slot.headings.map(h => `«${h}»`).join(' / ')], ...(slot.hint === '' ? {} : { hint: slot.hint }) }
+}
+
+const slotNames = (f: Finding): { first: string; rest: string[] } => {
+  const [first = '', ...rest] = (f.lines[0] ?? '').split(' / ')
+  return { first, rest }
 }
 
 /** `*reader, duty-reader` → whether a name is one of them (`*` stands for any run of characters). */
@@ -265,7 +383,11 @@ export function reasonText(found: readonly Finding[], via: Via): string {
       parts.push(
         'в нём ожидание фоновой работы вместо итога, и вызывающий получил бы его как твой отчёт. Если твои фоновые прогоны ещё идут, дождись их в этом же ходе, опрашивая их вывод (until-цикл со sleep по файлу вывода); если уже кончились — прочти вывод. Потом верни итог.',
       )
-    else {
+    else if (f.kind === 'slot') {
+      const { first, rest } = slotNames(f)
+      const also = rest.length === 0 ? '' : ` (или ${rest.join(', ')} — на языке отчёта)`
+      parts.push(`в нём нет обязательного раздела ${first}${also}. Сделай этот проход сейчас и добавь раздел под этим заголовком${f.hint === undefined ? '.' : `: ${f.hint}.`}`)
+    } else {
       const shown = f.lines.slice(0, MAX_PLACES).map(l => `- ${l}`)
       const more = f.lines.length > MAX_PLACES ? [`- …и ещё ${f.lines.length - MAX_PLACES}`] : []
       parts.push(
@@ -294,6 +416,7 @@ export function noteText(still: readonly Finding[]): string {
   for (const f of still) {
     if (f.kind === 'pointer') parts.push('отчёт после возврата всё ещё только ссылается на текст выше — итога в нём нет, считай его несданным.')
     else if (f.kind === 'wait') parts.push('отчёт после возврата всё ещё ждёт фоновую работу вместо итога — результата в нём нет, считай его несданным.')
+    else if (f.kind === 'slot') parts.push(`после возврата в отчёте нет раздела ${slotNames(f).first} — считай этот проход несделанным.`)
     else {
       const shown = f.lines.slice(0, MAX_PLACES).map(l => `- ${l.replace(/^([-*+]|\d+[.)])\s+/, '')}`)
       const more = f.lines.length > MAX_PLACES ? [`- …и ещё ${f.lines.length - MAX_PLACES}`] : []

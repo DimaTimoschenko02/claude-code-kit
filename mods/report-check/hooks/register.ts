@@ -5,19 +5,21 @@
 // check is a line in ~/.claude/state/report-check/log.jsonl, kept as learning data: what was sent back, whether the
 // second report fixed it, and whether the note went out.
 //
-// Two doors, both proven live on this build:
+// Three doors, all proven live on this build:
 // - `tool.call` on SubagentHandback (auto mode): `{ deny }` refuses the hand-back, nothing reaches the caller, the agent
 //   reads the reason and goes on.
 // - `classic.SubagentStop` (a turn that ended with text): `{ block }` makes the agent go on. After a hand-back the stop
 //   carries no report and a block does nothing, so it is skipped.
+// - `classic.Stop` of a session that runs as a named agent (`claude -p --agent <name>`): only a missing section (`slots`)
+//   blocks, once per session; there is no caller to carry a note to.
 // The note rides on `agent.report`, which every report of both doors passes before its caller reads it; the second
 // report's log rows wait for it there, so they say whether the note was delivered.
 
 import type { EngineInterface, Register } from 'claude-code'
 import { atom, update } from 'claude-code'
 import type { LogRow, PendingNote, ReportCheckRuns } from '../types'
-import type { Finding, Rule, Via } from './detect'
-import { findings, findUnchecked, findStub, matchesAny, noteText, reasonText } from './detect'
+import type { Finding, Rule, Slot, Via } from './detect'
+import { findings, findSlot, findUnchecked, findStub, matchesAny, noteText, parseSlots, reasonText } from './detect'
 
 const COMMAND = 'report-check'
 const HANDBACK = 'SubagentHandback'
@@ -25,8 +27,12 @@ const KEEP = 50
 /** A note whose report never came by (a run that ended outside our view) is logged undelivered after this long. */
 const STALE_MS = 30 * 60_000
 
-type Options = { readers: string; rules: Rule[] }
-let options: Options = { readers: '*reader', rules: ['stub', 'unchecked'] }
+type Options = { readers: string; rules: Rule[]; slots: Slot[] }
+let options: Options = { readers: '*reader', rules: ['stub', 'unchecked'], slots: [] }
+
+const slotOf = (agent: string): Slot | undefined => options.slots.find(s => matchesAny(agent, s.agent))
+/** Whether any rule applies to the agent at all: nothing is checked or logged for the rest. */
+const isChecked = (agent: string): boolean => options.rules.length > 0 || slotOf(agent) !== undefined
 
 const EMPTY: ReportCheckRuns = { bounced: {}, handedBack: [], notes: {} }
 const RUNS_REF = { plugin: 'report-check', key: 'runs' } as const
@@ -121,7 +127,8 @@ async function dropNotes($: EngineInterface, pick: (id: string, n: PendingNote) 
 
 // --- one check --------------------------------------------------------------------------------------------------------
 
-type Seen = { agent: string; agentId: string; text: string; via: Via; mayBounce: boolean; bgShells?: number }
+/** `isMain`: the session itself runs as the agent; its section alone is checked, and no caller waits for a note. */
+type Seen = { agent: string; agentId: string; text: string; via: Via; mayBounce: boolean; bgShells?: number; isMain?: boolean }
 
 /** Checks one report; answers the reason to send it back with, or null to let it through. */
 async function check($: EngineInterface, s: Seen): Promise<string | null> {
@@ -131,23 +138,29 @@ async function check($: EngineInterface, s: Seen): Promise<string | null> {
   const runs = await change($, v => v)
   const before = runs.bounced[s.agentId]
   const isReader = matchesAny(s.agent, options.readers)
+  const slot = slotOf(s.agent)
+  const again: Record<Rule, () => Finding | null> = {
+    stub: () => findStub(s.text, s.via),
+    unchecked: () => findUnchecked(s.text),
+    slot: () => (slot === undefined ? null : findSlot(s.text, slot)),
+  }
   if (before !== undefined) {
     // the second report: never sent back; logged with whether each rule it broke still holds
-    const seen = before.rules.map(rule => ({ rule, f: rule === 'stub' ? findStub(s.text, s.via) : findUnchecked(s.text) }))
+    const seen = before.rules.map(rule => ({ rule, f: again[rule]() }))
     const rows: LogLine[] = seen.map(({ rule, f }) => ({ ...base, phase: 'second', rule, kind: f?.kind ?? null, bounced: false, fixed: f === null, ...(f === null ? {} : { lines: f.lines }) }))
     const still = seen.flatMap(({ f }): Finding[] => (f === null ? [] : [f]))
     const at = await $.clock.now()
     await change($, v => {
       const { [s.agentId]: _gone, ...rest } = v.bounced
       // a rule that still holds: the rows wait for the report to reach its caller with the note (agent.report)
-      const notes = still.length === 0 ? v.notes : bounded({ ...v.notes, [s.agentId]: { text: noteText(still), rows, at } })
+      const notes = still.length === 0 || s.isMain === true ? v.notes : bounded({ ...v.notes, [s.agentId]: { text: noteText(still), rows, at } })
       return { ...v, bounced: rest, notes }
     })
-    if (still.length === 0) await append($, rows)
+    if (still.length === 0 || s.isMain === true) await append($, marked(rows, false))
     await dropNotes($, (id, n) => id !== s.agentId && at - n.at > STALE_MS)
     return null
   }
-  const found = findings(s.text, { via: s.via, rules: options.rules, isReader })
+  const found = findings(s.text, { via: s.via, rules: s.isMain === true ? [] : options.rules, isReader, ...(slot === undefined ? {} : { slot }) })
   const bounce = found.length > 0 && s.mayBounce
   if (bounce) {
     const at = await $.clock.now()
@@ -169,6 +182,7 @@ async function commandText($: EngineInterface): Promise<string> {
   const shown = w.logPath.startsWith(`${w.home}/`) ? `~${w.logPath.slice(w.home.length)}` : w.logPath
   const head = [
     `Проверка отчётов: правила ${options.rules.length === 0 ? 'выключены' : options.rules.join(', ')}; ридеры: ${options.readers}`,
+    ...options.slots.map(s => `Обязательный раздел: ${s.agent} — ${s.headings.map(h => `«${h}»`).join(' / ')}`),
     `Журнал проверок (строка на правило, JSONL): ${shown}`,
   ]
   if (!(await $.fs.exists(w.logPath))) return [...head, 'Проверок ещё не было.'].join('\n')
@@ -191,7 +205,7 @@ async function commandText($: EngineInterface): Promise<string> {
     return `${rule}: вернул ${sent}, второй отчёт исправил ${second.filter(r => r.fixed).length} из ${second.length}`
   }
   const last = first.filter(r => r.bounced).slice(-3).map(r => `  ${r.ts} ${r.agent} ${r.rule}/${r.kind}: ${(r.lines ?? [])[0] ?? ''}`)
-  return [...head, `Проверено отчётов: ${reports}`, per('stub'), per('unchecked'), ...(last.length > 0 ? ['Последние возвраты:', ...last] : [])].join('\n')
+  return [...head, `Проверено отчётов: ${reports}`, per('stub'), per('unchecked'), ...(options.slots.length > 0 ? [per('slot')] : []), ...(last.length > 0 ? ['Последние возвраты:', ...last] : [])].join('\n')
 }
 
 // --- hooks ------------------------------------------------------------------------------------------------------------
@@ -206,6 +220,7 @@ export const register: Register = (on, opts) => {
   options = {
     readers: typeof opts.readers === 'string' && opts.readers.trim() !== '' ? opts.readers : '*reader',
     rules: parseRules(opts.rules),
+    slots: parseSlots(typeof opts.slots === 'string' ? opts.slots : ''),
   }
 
   on('session.start', async ($, e, next) => {
@@ -228,11 +243,11 @@ export const register: Register = (on, opts) => {
 
   // Every tool call passes here: anything but a subagent's hand-back leaves at the first line.
   on('tool.call', async ($, e, next) => {
-    if (String(e.tool) !== HANDBACK || e.agentId === undefined || options.rules.length === 0) return next(e)
+    if (String(e.tool) !== HANDBACK || e.agentId === undefined) return next(e)
     const agentId = e.agentId
     try {
       const agent = (await $.agent.list()).find(a => a.id === agentId)?.type ?? ''
-      if (!(await isNamed($, agent))) return next(e)
+      if (!isChecked(agent) || !(await isNamed($, agent))) return next(e)
       const text = String((e as unknown as { message?: unknown }).message ?? '')
       const reason = await check($, { agent, agentId, text, via: 'handback', mayBounce: true })
       if (reason !== null) return { deny: reason }
@@ -274,7 +289,7 @@ export const register: Register = (on, opts) => {
 
   on('classic.SubagentStop', async ($, e, next) => {
     const text = e.last_assistant_message ?? ''
-    if (text.trim() === '' || options.rules.length === 0) return next(e)
+    if (text.trim() === '' || !isChecked(e.agent_type)) return next(e)
     try {
       const runs = await change($, v => v)
       // the stop after a hand-back carries no report, and a block there does nothing
@@ -287,6 +302,26 @@ export const register: Register = (on, opts) => {
       if (reason !== null) return { block: reason }
     } catch (err) {
       $.ui.log(`report-check: stop not checked: ${String(err)}`, { to: 'debug' })
+    }
+    return next(e)
+  })
+
+  // `claude -p --agent <name>`: the session is the agent, so no hand-back and no SubagentStop carries its report.
+  on('classic.Stop', async ($, e, next) => {
+    const agent = e.agent_type ?? ''
+    const text = e.last_assistant_message ?? ''
+    // a turn that waits for its background work is not the report yet
+    if (agent === '' || slotOf(agent) === undefined || text.trim() === '' || (e.background_tasks ?? []).length > 0) return next(e)
+    try {
+      const { sid } = await locate($)
+      const runs = await change($, v => v)
+      if (runs.handedBack.includes(sid) || !(await isNamed($, agent))) return next(e)
+      const mayBounce = !e.stop_hook_active || runs.bounced[sid] !== undefined
+      const reason = await check($, { agent, agentId: sid, text, via: 'stop', mayBounce, isMain: true })
+      if (reason !== null) return { block: reason }
+      await change($, v => ({ ...v, handedBack: [...v.handedBack, sid].slice(-KEEP) }))
+    } catch (err) {
+      $.ui.log(`report-check: main stop not checked: ${String(err)}`, { to: 'debug' })
     }
     return next(e)
   })

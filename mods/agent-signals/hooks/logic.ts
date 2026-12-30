@@ -578,10 +578,12 @@ export const CATCHER_INSTRUCTIONS = [
   '',
   'Строка «проверка отчёта» в блоке — факт от кода (мод report-check), не слова агента: первый отчёт агента вернули ему',
   'за нарушение правила (stub — заглушка «жду фон» или ссылка на текст выше вместо итога; unchecked — «не проверял» без',
-  'ошибки, которая остановила). Это довод для качества: второй отчёт исправил нарушение полностью — не выше «частично»;',
-  'не исправил или второго отчёта не видно — «промах». Класс правила впиши в урок определению только тогда, когда',
-  'второй отчёт всё ещё его нарушал («урок определению: сдаёт заглушку «жду фон» вместо итога», «урок определению:',
-  'оставляет «не проверял» без ошибки закрытой двери»); исправленное — только в «что было».',
+  'ошибки или причины; slot — нет обязательного раздела). Второй отчёт исправил нарушение — качество не выше «частично»,',
+  'само оно — только в «что было». Не исправил stub или slot — «промах» и урок определению: «сдаёт заглушку «жду фон»',
+  'вместо итога», «сдаёт без раздела …». Неисправленный unchecked — не приговор, а довод: суди по оставшейся строке и',
+  'брифу. Место просили проверить, и его открывало чтение — «частично» и урок определению «оставляет непроверенным то, что',
+  'можно открыть». Место вне задания, запрещено или дверь закрыта с названной причиной («таблицы нет») — качество не',
+  'снижает, урока нет. Второго отчёта не видно — суди по тому, что есть в первом.',
   '',
   'Строка «итог запуска» в блоке — тоже факт от кода: агента остановили извне (TaskStop, прерывание владельцем), сам он',
   'работу не заканчивал. Это не заглушка и не вина агента, и обрыв не повод для урока об итоге или формате отчёта — ни',
@@ -648,6 +650,12 @@ export function checkLinesOf(text: string, agentIds: ReadonlySet<string>): Check
   return out
 }
 
+const quoted = (l: string): string => `«${oneLine(l, 160).replace(/[«»]/g, '"')}»`
+
+/** What the second report still leaves: the catcher weighs these places, not the first report's. */
+const leftOver = (lines: readonly string[]): string =>
+  lines.length === 0 ? '' : `, осталось: ${lines.slice(0, 3).map(l => quoted(l)).join(', ')}${lines.length > 3 ? ` и ещё ${lines.length - 3}` : ''}`
+
 /**
  * The line a window gets from report-check, or undefined when the log has no line of its agent. Every check of the agent
  * id counts (a SendMessage resume keeps the id, so a resumed run shares its agent's history), and each sending back is
@@ -667,9 +675,9 @@ export function checkSummary(lines: readonly CheckLine[], agentId: string | null
   }
   const times = new Set(sent.map(l => l.ts)).size
   const parts = sent.map(l => {
-    const quote = l.lines?.[0] === undefined ? '' : `: «${oneLine(l.lines[0], 160).replace(/[«»]/g, '"')}»`
+    const quote = l.lines?.[0] === undefined ? '' : `: ${quoted(l.lines[0])}`
     const after = mine.find(x => x.phase === 'second' && x.rule === l.rule && x.ts > l.ts)
-    const fixed = after === undefined ? (isStopped ? 'не успел (агента остановили)' : 'не видно (второго отчёта нет)') : after.fixed === true ? 'да' : 'нет'
+    const fixed = after === undefined ? (isStopped ? 'не успел (агента остановили)' : 'не видно (второго отчёта нет)') : after.fixed === true ? 'да' : `нет${leftOver(after.lines ?? [])}`
     return `${l.rule} (${l.kind ?? '—'})${quote}; второй отчёт исправил: ${fixed}`
   })
   return `проверка отчёта (report-check): вернула отчёт агенту ${times} раз(а) — ${parts.join('; ')}`

@@ -705,6 +705,9 @@ describe('report-check\'s verdict in the window', () => {
     const first = at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: 'unchecked', kind: 'unchecked', bounced: true, lines: ['- Крон не проверял.'] })
     const notFixed = [...first, ...at('2026-12-08T10:03:00.000Z', { phase: 'second', rule: 'unchecked', kind: 'unchecked', bounced: false, fixed: false })]
     expect(checkSummary(notFixed, 'b')).toContain('unchecked (unchecked): «- Крон не проверял.»; второй отчёт исправил: нет')
+    // what the second report still leaves is what the catcher weighs, not the first report's first line
+    const left = [...first, ...at('2026-12-08T10:03:00.000Z', { phase: 'second', rule: 'unchecked', kind: 'unchecked', bounced: false, fixed: false, lines: ['- Лог прода не читал: ssh «запрещён».', '- Второе.', '- Третье.', '- Четвёртое.'] })]
+    expect(checkSummary(left, 'b')).toContain('второй отчёт исправил: нет, осталось: «- Лог прода не читал: ssh "запрещён".», «- Второе.», «- Третье.» и ещё 1')
     expect(checkSummary(first, 'b')).toContain('второй отчёт исправил: не видно (второго отчёта нет)')
     expect(checkSummary(at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: null, kind: null, bounced: false }), 'b')).toBe('проверка отчёта (report-check): отчёт прошёл без нарушений')
     expect(checkSummary(at('2026-12-08T10:00:00.000Z', { phase: 'first', rule: 'stub', kind: 'wait', bounced: false }), 'b')).toContain('нашла stub, но не возвращала')
@@ -722,9 +725,16 @@ describe('report-check\'s verdict in the window', () => {
     expect(blocks.at(-1)?.text).toContain('- «ок»\nпроверка отчёта (report-check): вернула отчёт агенту 1 раз(а) — stub (wait)')
     expect(blocks.at(-1)?.text).not.toContain('unchecked')
     const steady = blocks[0]?.text ?? ''
-    expect(steady).toContain('второй отчёт исправил нарушение полностью — не выше «частично»')
-    expect(steady).toContain('не исправил или второго отчёта не видно — «промах»')
-    expect(steady).toContain('Класс правила впиши в урок определению только тогда, когда\nвторой отчёт всё ещё его нарушал')
+    const rule = (steady.split('\n\n').find(p => p.startsWith('Строка «проверка отчёта»')) ?? '').replace(/\n/g, ' ')
+    expect(rule).toContain('Второй отчёт исправил нарушение — качество не выше «частично»')
+    // an unfixed stub or missing section is the agent's miss; an unfixed gap is only evidence
+    expect(rule).toContain('Не исправил stub или slot — «промах»')
+    expect(rule).toContain('Неисправленный unchecked — не приговор, а довод: суди по оставшейся строке и брифу')
+    expect(rule).toContain('Место просили проверить, и его открывало чтение — «частично»')
+    expect(rule).toContain('качество не снижает, урока нет')
+    expect(rule).toContain('Второго отчёта не видно — суди по тому, что есть в первом')
+    expect(rule).toContain('slot — нет обязательного раздела')
+    expect(rule.match(/промах/g)?.length).toBe(1)
   })
 
   test('no report-check log: the window has no check line and the run goes on', { options: OPTIONS }, async ($, on) => {

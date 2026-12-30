@@ -4,7 +4,7 @@
 
 /** A run sent back once: what it broke and how its report came. */
 export type Bounce = {
-  rules: ('stub' | 'unchecked')[]
+  rules: ('stub' | 'unchecked' | 'slot')[]
   via: 'handback' | 'stop'
   /** When it was sent back (ms since the epoch). */
   at: number
@@ -18,7 +18,7 @@ export type LogRow = {
   agentId: string
   via: 'handback' | 'stop'
   phase: 'first' | 'second'
-  rule: 'stub' | 'unchecked' | null
+  rule: 'stub' | 'unchecked' | 'slot' | null
   kind: string | null
   bounced: boolean
   /** Second report only: whether the rule it was sent back for no longer holds. */
@@ -42,7 +42,7 @@ export type PendingNote = {
 export type ReportCheckRuns = {
   /** By agent id; bounded, oldest dropped. */
   bounced: Record<string, Bounce>
-  /** Agent ids whose hand-back went through: the SubagentStop that follows it carries no report. Bounded. */
+  /** The session's own id once its turn-end as a named agent went through, and agent ids whose hand-back did: the SubagentStop that follows it carries no report. Bounded. */
   handedBack: string[]
   /** By agent id: notes waiting for the run's `agent.report`. Bounded; a stale one is logged undelivered. */
   notes: Record<string, PendingNote>
