@@ -277,6 +277,33 @@ def named(cmd, cwd="/w"):
     return got
 
 
+class SourceText(unittest.TestCase):
+    """A script that rewrites imports quotes them as text: `'../../person/` read from a worktree's root was taken for a
+    write into `.claude/person`, and the infra gate refused the edit of a product test."""
+
+    SUB = "def sub(p, a, b):\n    s = open(p).read(); assert a in s, (p, a); open(p, 'w').write(s.replace(a, b))\n"
+
+    def test_outer_name_is_not_the_parameter_of_the_same_name(self):
+        body = self.SUB + "b = 'scripts/census.json'\nsub('src/x.ts', '../person', '../../person')\nsub(b, '1013/a', '1018/a')"
+        self.assertEqual(targets(py(body)), ["/w/src/x.ts", "/w/scripts/census.json"])
+
+    def test_literal_that_opens_or_closes_with_a_quote_is_text(self):
+        self.assertEqual(targets(py("""b = "'../../person/"\nopen(b, 'w').write(s)""")), [])
+        self.assertEqual(targets(py("""open("from './x.js'", 'w').write(s)""")), [])
+
+    def test_path_through_the_helper_is_still_seen(self):
+        self.assertEqual(targets(py(self.SUB + "sub('../../.claude/hooks/x.sh', 'a', 'b')"), "/w/r/t"),
+                         ["/w/.claude/hooks/x.sh"])
+
+    def test_name_passed_through_two_helpers_is_followed(self):
+        body = self.SUB + "def many(files):\n    for f in files:\n        sub(f, 'a', 'b')\nmany(['a/x.md', 'a/y.md'])"
+        self.assertEqual(targets(py(body)), ["/w/a/x.md", "/w/a/y.md"])
+
+    def test_parameter_of_the_same_name_in_a_second_helper_is_followed(self):
+        body = self.SUB + "def move(a, b):\n    sub(b, a, 'x')\nmove('old/text', 'a/x.md')"
+        self.assertEqual(targets(py(body)), ["/w/a/x.md"])
+
+
 class NamedPaths(unittest.TestCase):
     """--named: what a command opens or lists is told apart from what it writes and from paths it only mentions."""
 

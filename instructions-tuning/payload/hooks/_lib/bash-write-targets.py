@@ -95,6 +95,7 @@ BODY_WRITE = re.compile(
     r"""open(?:Sync)?\((?:[^()]|\([^()]*\))*['"](?:[wax]|r[bt]?\+|>>?)[bt+]*['"]"""
 )
 MODE = re.compile(r"[rwxabt+<>]{1,4}")
+QUOTES = ("'", '"', "`")
 FILE_NAME = re.compile(r"[^\s/'\"\\]+\.[A-Za-z][\w-]{0,9}")  # a bare `SKILL.md`: written into the shell's directory
 # What a write call writes is data, not where it writes: every argument of `f.write(…)` / `p.write_text(…)` (and the
 # file object `f`), all but the first of `fs.writeFileSync(p, …)` / Ruby `File.write(p, …)`, the first of `json.dump`.
@@ -272,9 +273,11 @@ def header_body(code, wcode):
 
 
 def path_values(code, lits):
-    """The literals in a piece of folded code that are paths: they hold a `/` or are a FILE_NAME."""
+    """The literals in a piece of folded code that are paths: they hold a `/` or are a FILE_NAME. A literal that opens or
+    closes with a quote (`"'../person/"`) is a piece of source text a script replaces, not a path."""
     values = (lits[int(x)] for x in LIT.findall(code))
-    return [p for p in values if ("/" in p or FILE_NAME.fullmatch(p)) and "\n" not in p]
+    return [p for p in values if ("/" in p or FILE_NAME.fullmatch(p)) and "\n" not in p
+            and p[:1] not in QUOTES and p[-1:] not in QUOTES]
 
 
 def names_in(code):
@@ -344,26 +347,33 @@ def heredoc_targets(body, js, argv):
     such a statement reads — an assignment that is not data (`p = Path('/v') / 'x.md'`); in Python also the loop that
     binds it (`for p in ['a/x.md', …]`, `for p, subs in edits.items()`, `for f in glob.glob('apps/**/*.ts')`) and, for a
     parameter (`def rep(p, old, new)`), that argument at every call. A name read by a binding is followed too
-    (`p = Path(f)` → `for f in …`), a few rounds deep."""
+    (`p = Path(f)` → `for f in …`), a few rounds deep. An argument of a call is a name outside the function: the `b` of
+    `rep(b, …)` is not the parameter `b` of `def rep(p, a, b)`, whose argument is the text to put in."""
     stmts = constants([fold(code, lits, js, argv) + (wcode,) for code, wcode, lits in statements(body, js)], js, argv)
-    found, names, done, bound = [], set(), set(), {}
+    found, done, bound = [], set(), {}
+    names = {}  # name -> where it is read: None, or the function whose call takes it as an argument
+
+    def read(more, origin=None):
+        for name in more:
+            names.setdefault(name, set()).add(origin)
+
     for code, lits, wcode in stmts:
         if BODY_WRITE.search(wcode):
             target = without_data(code) if js else header_body(without_data(code), wcode)
             found += path_values(target, lits)
-            names |= names_in(target)
+            read(names_in(target))
         m = ASSIGN.match(code)
         if m:
             bound.setdefault(m.group(1), []).append((m.group(2), lits))
 
-    def reach(key, values, more):
+    def reach(key, values, more, origin=None):
         if key not in done:
             done.add(key)
             found.extend(values)
-            names.update(more)
+            read(more, origin)
 
     for _ in range(4):
-        size = len(names)
+        size = sum(map(len, names.values()))
         for i, (code, lits, _) in enumerate(stmts):
             m = ASSIGN.match(code)
             if m and m.group(1) in names and not is_data(m.group(2)):
@@ -396,7 +406,7 @@ def heredoc_targets(body, js, argv):
                 params = [re.match(r"\s*\**(\w*)", a).group(1) for a in split_top(code[m.end():args_end(code, m.end())])]
                 call = re.compile(r"(?<![\w.$])" + re.escape(m.group(1)) + r"\(")
                 for k, param in enumerate(params):
-                    if not param or param not in names:
+                    if not param or not names.get(param, set()) - {m.group(1)}:
                         continue
                     for j, (other, other_lits, _) in enumerate(stmts):
                         for c in call.finditer(other if j != i else ""):
@@ -404,8 +414,8 @@ def heredoc_targets(body, js, argv):
                             keyword = [a.split("=", 1)[1] for a in args if re.match(rf"\s*{param}\s*=(?!=)", a)]
                             positional = [a for a in args if not re.match(r"\s*\w+\s*=(?!=)", a)]
                             for a in keyword or positional[k:k + 1]:
-                                reach((j, c.start(), k), path_values(a, other_lits), names_in(a))
-        if len(names) == size:
+                                reach((j, c.start(), k), path_values(a, other_lits), names_in(a), m.group(1))
+        if sum(map(len, names.values())) == size:
             break
     return found
 
