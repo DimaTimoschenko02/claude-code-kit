@@ -22,7 +22,8 @@ import { pathToFileURL } from 'node:url';
 import os from 'node:os';
 import path from 'node:path';
 import { scrubHead } from './scrub.mjs';
-import { listSessions } from './discover.mjs';
+import { isCodexLog } from './codex-log.mjs';
+import { listSessions, selectSessions } from './discover.mjs';
 
 function ts(s) {
   const t = Date.parse(s);
@@ -260,16 +261,17 @@ function agentsUnderSession(sessionFile) {
   const dir = sessionFile.replace(/\.jsonl$/, '');
   const subagentsDir = path.join(dir, 'subagents');
   if (!fs.existsSync(subagentsDir)) return [];
-  const parent = path.basename(sessionFile, '.jsonl').slice(0, 8);
+  const parent = path.basename(sessionFile, '.jsonl');
   const mainModel = sessionModel(sessionFile);
   return walkJsonl(subagentsDir).map((f) => extractAgent(f, parent, mainModel)).filter(Boolean);
 }
 
 export function collectAgents({ project, days = null, scope = 'subtree', sessionFiles = null } = {}) {
-  const files = sessionFiles && sessionFiles.length
+  const selected = sessionFiles
     ? sessionFiles
     : listSessions(project, { scope, days }).map((m) => m.file);
 
+  const files = selected.filter(file => !isCodexLog(file));
   const rows = [];
   for (const f of files) rows.push(...agentsUnderSession(f));
 
@@ -292,7 +294,7 @@ export function collectAgents({ project, days = null, scope = 'subtree', session
   totals.errorRate = totals.toolCalls ? totals.toolErrors / totals.toolCalls : 0;
 
   return {
-    sessionsScanned: files.length,
+    coverage: 'Claude subagent logs, whole selected sessions, no event time filter', codexExcluded: selected.length - files.length, sessionsScanned: files.length,
     agents: rows,
     totals: {
       ...totals,
@@ -373,7 +375,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     project,
     days: arg('days') ? Number(arg('days')) : null,
     scope: arg('scope', 'subtree'),
-    sessionFiles: sessionsArg ? sessionsArg.split(',').map((s) => s.trim()).filter(Boolean) : null,
+    sessionFiles: arg('sessions-file') ? selectSessions(project, { sessionsFile: arg('sessions-file'), codex: true }).map(x => x.file) : sessionsArg ? sessionsArg.split(',').map((s) => s.trim()).filter(Boolean) : null,
   });
   if (process.argv.includes('--json')) console.log(JSON.stringify(res, null, 2));
   else printReport(res);

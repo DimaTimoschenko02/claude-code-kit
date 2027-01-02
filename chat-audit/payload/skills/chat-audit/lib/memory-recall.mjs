@@ -22,6 +22,7 @@
 //
 // Usage:
 //   node memory-recall.mjs --project <dir> [--days 14 | --since D --until D | --sessions-file F] [--knowledge <dir,dir>] [--by user|agent] [--json]
+import { eventWindow } from './discover.mjs';
 import fs, { realpathSync } from 'node:fs';
 import path from 'node:path';
 import { pathToFileURL } from 'node:url';
@@ -87,21 +88,49 @@ function aboutModules(k, modules, topics) {
 
 /** Calls fn({ name, input }) for each tool call of a Claude transcript; Codex rollouts: function calls as shell text.
  *  Streams the file (discover.eachLine): memory grows with the longest line, not the transcript. */
-function forEachToolCall(file, fn) {
-  try {
+export function forEachToolCall(file, fn, window = null) {
+  const pending = new Map();
+  const reader = /^(?:cat|head|tail|sed|rg|grep|less|more|bat|wc|awk|Get-Content)\s/i;
+  {
     eachLine(file, (line) => {
       if (!line) return;
       let o;
       try { o = JSON.parse(line); } catch { return; }
+      if (window && !window.includes(o.timestamp)) return;
       if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
         for (const b of o.message.content) if (b?.type === 'tool_use') fn({ name: b.name, input: b.input || {} });
-      } else if (o.type === 'response_item' && o.payload?.type === 'function_call') {
-        fn({ name: 'Bash', input: { command: String(o.payload.arguments || '') } });
-      } else if (o.type === 'response_item' && o.payload?.type === 'custom_tool_call') {
-        fn({ name: 'Patch', input: { patch: String(o.payload.input || '') } });
+      } else if (o.type === 'response_item') {
+        const p = o.payload || {};
+        if (['custom_tool_call', 'function_call'].includes(p.type) && p.call_id) {
+          let args = {};
+          try { args = JSON.parse(p.arguments); } catch { /* custom input is text */ }
+          let cmd;
+          if (['exec_command', 'shell_command', 'shell'].includes(p.name)) cmd = args.cmd ?? args.command;
+          else if (['functions.exec', 'exec'].includes(p.name)) {
+            // One literal invocation can be tied to a single returned status. Never evaluate a transcript.
+            const input = String(p.input || args.code || '');
+            if ((input.match(/tools\.\w+\s*\(/g) || []).length !== 1) return;
+            const literal = /tools\.exec_command\s*\(\s*\{\s*cmd\s*:\s*(["'`])([^"'\n`]+)\1/.exec(input);
+            cmd = literal?.[2];
+          } else if (p.name === 'apply_patch') {
+            pending.set(p.call_id, { name: 'Patch', input: { patch: String(p.input || '') } });
+          }
+          const command = Array.isArray(cmd) ? cmd.at(-1) : cmd;
+          if (typeof command === 'string' && reader.test(command.trim()) && !/[;&|><`]|\$\(|\s-i\b/.test(command))
+            pending.set(p.call_id, { name: 'Bash', input: { command } });
+        } else if (p.type === 'function_call_output' || p.type === 'custom_tool_call_output') {
+          const call = pending.get(p.call_id);
+          pending.delete(p.call_id);
+          if (!call) return;
+          const output = typeof p.output === 'string' ? p.output : JSON.stringify(p.output || '');
+          let code;
+          try { code = JSON.parse(output).exit_code; } catch { /* text result */ }
+          if (code === 0 || (code == null && /(?:^|\n)(?:Process exited with code|Exit code:) 0(?:\n|$)/.test(output))
+            || (call.name === 'Patch' && /^Success\. Updated the following files:/.test(output))) fn(call);
+        }
       }
     });
-  } catch { /* unreadable file: nothing to count */ }
+  }
 }
 
 function subagentFiles(sessionFile) {
@@ -115,7 +144,7 @@ function subagentFiles(sessionFile) {
 
 const PATHISH = /[\w.@~-]*\/[\w.@/-]+/g;
 
-function scanSession(meta, knowledgeNames) {
+function scanSession(meta, knowledgeNames, window) {
   const edited = new Map(), readCode = new Map(), readK = { main: new Set(), agents: new Set() }, wroteK = new Set();
   const bump = (map, m, f) => { if (!map.has(m)) map.set(m, new Set()); map.get(m).add(f); };
   const files = [{ f: meta.file, who: 'main' }, ...(meta.source === 'claude' ? subagentFiles(meta.file) : []).map((f) => ({ f, who: 'agents' }))];
@@ -141,7 +170,7 @@ function scanSession(meta, knowledgeNames) {
           }
         }
       }
-    });
+    }, window);
   }
   const touched = new Set(edited.keys());
   for (const [m, s] of readCode) if (s.size >= 2) touched.add(m);
@@ -161,9 +190,10 @@ export function memoryRecall({ project, days = 14, knowledge = null, by = null, 
 
   // The shared session set (discover.selectSessions) — the same one extract.mjs and analyze.mjs read.
   const sessions = given || selectSessions(project, { ...(selection || { days }), by: by ?? selection?.by ?? null, codex: true });
+  const window = eventWindow(sessions.selection || selection || {});
   const rows = [], allModules = new Set();
   for (const meta of sessions) {
-    const s = scanSession(meta, names);
+    const s = scanSession(meta, names, window);
     if (!s.touched.size) continue;
     for (const m of s.touched) allModules.add(m);
     rows.push({ meta, ...s });
@@ -186,7 +216,7 @@ export function memoryRecall({ project, days = 14, knowledge = null, by = null, 
       for (const k of [...rMain, ...rAg]) touchedReads.add(k);
       return { module: m, edited: edited.has(m), knowledge: ks.length, readMain: rMain, readAgents: rAg, wrote: w };
     });
-    return { session: meta.session.slice(0, 8), source: meta.source, launchedBy: meta.launchedBy, launch: meta.launch,
+    return { session: meta.session, source: meta.source, launchedBy: meta.launchedBy, launch: meta.launch,
       started: meta.started, title: meta.title, modules: mods,
       readKnowledge: [...new Set([...readK.main, ...readK.agents])], wroteKnowledge: [...wroteK] };
   });

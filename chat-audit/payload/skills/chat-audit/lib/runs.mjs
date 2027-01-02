@@ -4,6 +4,7 @@ import { appendFileSync, existsSync, mkdirSync, readFileSync, renameSync, rmSync
 import { homedir, hostname } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { parseArgs } from 'node:util';
+import { selectSessions } from './discover.mjs';
 import { refreshHistory } from './history.mjs';
 
 const DAY_MS = 86_400_000;
@@ -28,6 +29,7 @@ function readOptional(path) {
 function parseCatalogue(text) {
   const items = new Map();
   const lenses = new Map();
+  const history = new Map();
   let heading = '';
   for (const line of text.split(/\r?\n/)) {
     if (line.startsWith('## ')) heading = line.slice(3);
@@ -37,12 +39,14 @@ function parseCatalogue(text) {
     if ((mandatory || heading.startsWith('Под конкретный проект')) && ITEM_ID.test(id) && title) {
       if (items.has(id)) throw new Error(`Duplicate audit item: ${id}`);
       items.set(id, { title, mandatory });
+    } else if (heading.startsWith('История линз') && NAME.test(id) && title) {
+      history.set(id, title);
     } else if (heading.startsWith('Линзы скилла') && NAME.test(id) && title) {
       lenses.set(id, title);
     }
   }
   if (!items.size || !lenses.size) throw new Error('No audit items or lenses found in the catalogue');
-  return { items, lenses };
+  return { items, lenses, history };
 }
 
 function parseRuns(text) {
@@ -81,29 +85,31 @@ function createRun(options, catalogue, machine, now) {
     selected.includes(id) || (options['all-mandatory'] && item.mandatory)).map(([id]) => id);
   const lenses = splitList(options.lenses);
   for (const lens of lenses) {
-    if (!NAME.test(lens)) throw new Error(`Invalid audit lens: ${lens}`);
+    if (catalogue.history.has(lens) || !NAME.test(lens)) throw new Error(`Invalid audit lens: ${lens}`);
   }
   if (!NAME.test(project ?? '') || !audit?.trim() || !(items.length || lenses.length)) throw new Error(USAGE);
   // The session set this run read (written by `extract|analyze|memory-recall --write-sessions`, or any list): its size
   // and window go into the run, so the audit's denominators are one recorded number, not four.
   let sessions = null;
   if (options['sessions-file']) {
-    const ids = readFileSync(options['sessions-file'], 'utf8').split('\n').map(l => l.replace(/#.*/, '').trim()).filter(Boolean);
-    if (!ids.length) throw new Error(`--sessions-file ${options['sessions-file']} is empty`);
-    sessions = { count: new Set(ids).size, source: 'file', sha: createHash('sha256').update(ids.join('\n')).digest('hex').slice(0, 12) };
+    const resolved = selectSessions(process.cwd(), { sessionsFile: options['sessions-file'], codex: true,
+      since: options.since, until: options.until, days: Number(options.days) || null, overlap: !!options.overlap });
+    const ids = resolved.map(x => x.session).sort();
+    if (!ids.length || new Set(ids).size !== ids.length) throw new Error('Empty or duplicate session identities');
+    sessions = { ...resolved.selection, sha: createHash('sha256').update(ids.join('\n')).digest('hex').slice(0, 12) };
   } else if (options.since || options.until || options.days) {
     sessions = { source: 'window', since: options.since ?? null, until: options.until ?? null, days: options.days ? Number(options.days) : null };
   }
   return { ts: now.toISOString(), project, machine, audit, items, lenses, report, ...(sessions ? { sessions } : {}) };
 }
 
-function indexRuns(runs, lenses) {
+function indexRuns(runs, lenses, history) {
   const projects = new Map();
   for (const run of runs) {
     if (!projects.has(run.project)) projects.set(run.project, new Map());
     const coverage = projects.get(run.project);
     for (const lens of run.lenses) {
-      if (!lenses.has(lens)) lenses.set(lens, 'Дополнительная линза');
+      if (!lenses.has(lens) && !history.has(lens)) lenses.set(lens, 'Дополнительная линза');
     }
     for (const key of [...run.items.map(id => `item:${id}`), ...run.lenses.map(id => `lens:${id}`)]) {
       const previous = coverage.get(key);
@@ -122,7 +128,7 @@ function formatRun(run, today) {
 }
 
 function renderTable(catalogue, runs, today) {
-  const projects = indexRuns(runs, catalogue.lenses);
+  const projects = indexRuns(runs, catalogue.lenses, catalogue.history);
   const header = ['Пункт / линза', 'Название', ...projects.map(([project]) => project)];
   const lines = [header, header.map(() => '---')];
   const addRow = (id, title, key) => lines.push([
@@ -130,6 +136,8 @@ function renderTable(catalogue, runs, today) {
   ]);
   for (const [id, { title }] of catalogue.items) addRow(id, title, `item:${id}`);
   for (const [id, title] of catalogue.lenses) addRow(id, title, `lens:${id}`);
+  for (const [id, title] of catalogue.history) lines.push([id, title,
+    ...projects.map(([, coverage]) => coverage.get(`lens:${id}`)?.ts.slice(0, 10) || '—')]);
   return lines.map(row => `| ${row.map(cell => cell.replace(/(?<!\\)\|/g, '\\|')).join(' | ')} |`).join('\n');
 }
 
@@ -140,7 +148,7 @@ function renderView({ catalogue, runs, today, created, revision }) {
     '---', '', '# Прогоны чат-аудита', '',
     '> Generated by runs.mjs, do not edit.',
     `<!-- source revision: ${revision} -->`, '',
-    `На ${today} (UTC). В ячейке дата последнего прогона, возраст в днях и машина. «Ни разу» означает, что покрытие не подтверждено в журнале.`, '',
+    `На ${today} (UTC). В ячейке дата последнего прогона, возраст в днях и машина. «Ни разу» означает, что покрытие не подтверждено в журнале. Старые названия в конце таблицы сохраняют только дату. Прошлые прогоны не засчитываются за новую методику.`, '',
     renderTable(catalogue, runs, today), '',
   ].join('\n');
 }
@@ -217,7 +225,7 @@ function historyTargets(paths, options, registry) {
 
 function history(paths, options, registry, now) {
   const catalogue = parseCatalogue(readFileSync(paths.catalogue, 'utf8'));
-  const titles = new Map([...[...catalogue.items].map(([id, item]) => [id, item.title]), ...catalogue.lenses]);
+  const titles = new Map([...[...catalogue.items].map(([id, item]) => [id, item.title]), ...catalogue.lenses, ...catalogue.history]);
   const targets = historyTargets(paths, options, registry);
   if (options.project && !targets.length) {
     console.error(`runs.mjs: no ledger for ${options.project} on this machine — history not refreshed; pass --ledger`);
@@ -278,7 +286,7 @@ function main([command, ...args]) {
   }
   if (command !== 'record') throw new Error(USAGE);
   const options = Object.fromEntries(['audit', 'items', 'lenses', 'report', 'sessions-file', 'since', 'until', 'days'].map(name => [name, { type: 'string' }]));
-  Object.assign(options, historyOptions, { 'all-mandatory': { type: 'boolean' } });
+  Object.assign(options, historyOptions, { overlap: { type: 'boolean' }, 'all-mandatory': { type: 'boolean' } });
   const values = parseArgs({ args, options }).values;
   const registry = record(paths, values, now);
   history(paths, values, registry, now);

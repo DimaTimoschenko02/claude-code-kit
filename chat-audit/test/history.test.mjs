@@ -87,7 +87,7 @@ test('a line logged after the fact is measured from applied_at, on its hand base
   assert.equal(c5.metric, 'main-context-p50');
   assert.deepEqual(c5.before, { value: 202000, n: null });   // the audit's number, not the transcripts'
   assert.equal(c5.after.value, 120_000);
-  assert.equal(c5.verdict, 'works');
+  assert.equal(c5.verdict, 'unclear-window');   // the hand baseline has no sample size
   assert.deepEqual(c5.extra.map((x) => [x.metric, x.before.value, x.after.value, x.verdict]), [
     ['main-compactions-per-day', 2, 0, 'works'],              // null by hand → the 7 days before applied_at
     ['cache-read-share', 0.75, 0.95, 'works'],

@@ -24,3 +24,25 @@ export function turnAuthor(o) {
   const author = authorByRecord(o);
   return author !== 'harness' && isToolTyped(promptText(o)) ? 'program' : author;
 }
+
+// One state per rollout. A nested session_meta describes a fork's ancestry.
+// The outer thread still owns subsequent activity (usage.thread_id, not usage.session_id).
+const SYSTEM = /^\s*(# AGENTS\.md instructions|<(environment_context|user_instructions|INSTRUCTIONS|skill|turn_aborted|system-reminder|send_user_message_question_reply|codex_internal_context)\b)/;
+export function codexSpeaker(launch) {
+  let opened = false;
+  const classify = text => {
+    if (!text || SYSTEM.test(text)) return 'harness';
+    const program = isToolTyped(text);
+    if (opened && program) return 'program';
+    const user = !program && (launch.by === 'user' ||
+      (opened && launch.how !== 'codex-subagent'));
+    opened = true;
+    return user ? 'user' : 'brief';
+  };
+  // A create_thread opener can be supplied as tool output rather than a UserMessage.
+  classify.observe = o => {
+    if (o.type === 'response_item' && o.payload?.type === 'function_call_output' && o.payload.name === 'create_thread') opened = true;
+    if (o.type === 'event_msg' && o.payload?.type === 'item_completed' && o.payload.item?.type === 'AgentMessage') opened = true;
+  };
+  return classify;
+}

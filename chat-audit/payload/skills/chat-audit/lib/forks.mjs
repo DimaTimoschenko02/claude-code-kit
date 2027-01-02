@@ -37,7 +37,8 @@ import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { linesOf, projectFolders } from './discover.mjs';
 import { claudeLaunchOfFile, codexLaunch, promptText } from './origin.mjs';
-import { isToolTyped, turnAuthor } from './tool-typed.mjs';
+import { threadIdentity } from './codex-events.mjs';
+import { codexSpeaker, turnAuthor } from './tool-typed.mjs';
 import { codexLogDirs, codexLogs, lastWrite, logBytes, logLines, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
@@ -274,12 +275,12 @@ export async function pairsFromClaude(file, { seen = new Set(), project = null, 
     }
 
     if (early) { toolCalls = 0; edits = 0; prevSeg = ''; lastAgentTs = null; continue; }
+    if (o.uuid && seen.has(o.uuid)) { stats.dupTurns++; toolCalls = 0; edits = 0; prevSeg = ''; continue; }
+    if (o.uuid) seen.add(o.uuid);
     stats.humanTurns++;
     stats.convChars += userText.length;
     const queued = o.promptSource === 'queued';
     if (queued) stats.queuedTurns++;
-    if (o.uuid && seen.has(o.uuid)) { stats.dupTurns++; toolCalls = 0; edits = 0; prevSeg = ''; continue; }
-    if (o.uuid) seen.add(o.uuid);
 
     // a fork question may sit in the run before a tool call and the final run be a short "готово" —
     // glue the previous run on when the last one is short
@@ -315,7 +316,8 @@ function buildPair({ stats, project, o, kind, agentText, agentTs, userText, tags
 
 /** Codex interactive sessions only: codex_exec sessions carry ONE prompt delegated by a Claude session, not the user. */
 export async function pairsFromCodex(file, { project = null, keepOrphans = false, sinceMs = 0 } = {}) {
-  const session = logName(file);
+  let session = logName(file), speaker = codexSpeaker(codexLaunch());
+  const identity = threadIdentity();
   const stats = { session, file, bytes: logBytes(file), started: null, inWindow: false, cwd: null, originator: null,
     humanTurns: 0, pairsNoAgent: 0, convChars: 0, asks: 0 };
   const pairs = [];
@@ -326,11 +328,12 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
     let o;
     try { o = JSON.parse(line); } catch { continue; }
     const p = o.payload;
-    if (!p) continue;
+    if (!p || !identity.accept(o)) continue;
+    speaker.observe(o);
     at = Date.parse(o.timestamp) || at;
     const early = at < sinceMs;   // before the window: context only
     stats.inWindow ||= !early;
-    if (o.type === 'session_meta') { stats.started = p.timestamp || o.timestamp; stats.cwd = p.cwd; stats.originator = p.originator; continue; }
+    if (o.type === 'session_meta') { speaker = codexSpeaker(codexLaunch(p)); session = stats.session = p.id || p.session_id || session; stats.started = p.timestamp || o.timestamp; stats.cwd = p.cwd; stats.originator = p.originator; continue; }
     if (o.type === 'response_item' && /^(function_call|custom_tool_call)$/.test(p.type) && /request_user_input/.test(p.name || '')) {
       if (!early) stats.asks++;
       pendingAsk.set(p.call_id, { text: String(p.arguments || p.input || ''), ts: o.timestamp });
@@ -363,7 +366,7 @@ export async function pairsFromCodex(file, { project = null, keepOrphans = false
       const said = finals.length ? finals.join('\n') : comments.join('\n');
       finals = []; comments = [];
       // a prompt of the user's program: the user's next turn still answers the work before it, and the reply if no other came
-      if (isToolTyped(userText)) { prevSaid = said || prevSaid; continue; }
+      if (speaker(userText) !== 'user') { prevSaid = said || prevSaid; continue; }
       const agentText = said || prevSaid;
       const acted = edits > 0;
       prevSaid = ''; const tc = toolCalls, ed = edits; toolCalls = 0; edits = 0;
@@ -461,20 +464,21 @@ export async function runScope({ scope, since, out = null, examples = 0 }) {
     const c = sum.claude;
     c.sessions++; if (stats.launchedBy === 'agent') c.agentLaunched++; c.briefs += stats.briefs; c.bytes += stats.bytes; c.humanTurns += stats.humanTurns; c.queuedTurns += stats.queuedTurns;
     c.dupTurns += stats.dupTurns; c.pairs += pairs.length; c.pairsNoAgent += stats.pairsNoAgent; c.convChars += stats.convChars;
-    sum.perSession.push({ id: stats.session.slice(0, 8), by: stats.launchedBy, convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
+    sum.perSession.push({ id: stats.session, by: stats.launchedBy, convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
   }
   for (const { file, meta, launch } of codexFiles(scope, sinceMs)) {
     const c = sum.codex;
     if (launch.by === 'agent') {   // delegated prompt, not the user; not read, so it is dated by its start
       if (!(Date.parse(meta.timestamp || 0) < sinceMs)) { c.execSessions++; c.execBytes += logBytes(file); }
-      continue;
+      if (launch.how === 'codex-subagent') continue;
     }
     const bytes = logBytes(file);
     const { pairs, stats } = await pairsFromCodex(file, { project: scope, sinceMs });
     if (!stats.inWindow) continue;
+    if (launch.by === 'agent' && !stats.humanTurns && !pairs.length) continue;
     c.interactiveSessions++; c.bytes += bytes; c.humanTurns += stats.humanTurns; c.pairs += pairs.length; c.convChars += stats.convChars;
-    sum.perSession.push({ id: stats.session.slice(0, 8) + '(codex)', convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
+    sum.perSession.push({ id: stats.session + '(codex)', convTokens: Math.round(stats.convChars / CHARS_PER_TOKEN), humanTurns: stats.humanTurns, pairs: pairs.length });
     take(pairs);
   }
   return sum;
@@ -510,7 +514,7 @@ function printSummary(s) {
   const lines = [];
   lines.push(`scope=${s.scope} since=${s.since}`);
   lines.push(`Claude: sessions=${c.sessions} bytes=${(c.bytes / 1048576).toFixed(0)}MB humanTurns=${c.humanTurns} (queued ${c.queuedTurns}, dup ${c.dupTurns}) pairs=${c.pairs} noAgentText=${c.pairsNoAgent}; agent-launched sessions=${c.agentLaunched} (their ${c.briefs} opening briefs not counted as the user)`);
-  lines.push(`Codex:  interactive=${x.interactiveSessions} humanTurns=${x.humanTurns} pairs=${x.pairs}; agent-launched (codex exec, sub-agents) skipped=${x.execSessions} (${(x.execBytes / 1048576).toFixed(0)}MB)`);
+  lines.push(`Codex:  interactive=${x.interactiveSessions} humanTurns=${x.humanTurns} pairs=${x.pairs}; agent launches (can include human follow-ups)=${x.execSessions} (${(x.execBytes / 1048576).toFixed(0)}MB)`);
   lines.push(`byClass: ${JSON.stringify(s.byClass)}`);
   lines.push(`byTag:   ${JSON.stringify(s.byTag)}`);
   const m1 = median(s.wait.all), m2 = median(s.wait.fork);
@@ -536,7 +540,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const seen = new Set();
     for (const f of files.split(',')) {
       const { pairs, stats } = await pairsFromClaude(f.trim(), { seen, project: 'test' });
-      console.error(`${stats.session.slice(0, 8)} humanTurns=${stats.humanTurns} pairs=${pairs.length}`);
+      console.error(`${stats.session} humanTurns=${stats.humanTurns} pairs=${pairs.length}`);
       for (const p of pairs) { if (out) fs.appendFileSync(out, JSON.stringify(p) + '\n'); else console.log(JSON.stringify(p)); }
     }
   } else {

@@ -28,11 +28,13 @@ import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { scrub, scrubHead, scrubTail } from './scrub.mjs';
-import { codexTitles, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
+import { codexTitles, eventWindow, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
 import { isCodexLog, logBytes, logName } from './codex-log.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText } from './origin.mjs';
-import { isToolTyped, turnAuthor } from './tool-typed.mjs';
+import { modelTrace, threadIdentity } from './codex-events.mjs';
+import { codexSpeaker, turnAuthor } from './tool-typed.mjs';
 import { extractFacts } from './facts.mjs';
+import { coverage } from './method.mjs';
 
 // A user turn that LOOKS like the user pushing back on what the agent just did.
 // These are the highest-signal lines in any transcript — but this regex is a HINT, not a
@@ -81,7 +83,9 @@ const topN = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0,
 
 export function extractSession(file, opts = {}) {
   const { maxTurnChars = 1200, pairChars = 0 } = opts;
-  const raw = fs.readFileSync(file, 'utf8');
+  const window = eventWindow(opts);
+  let malformed = 0;
+  const trace = modelTrace();
   const session = path.basename(file, '.jsonl');
 
   const out = {
@@ -117,17 +121,21 @@ export function extractSession(file, opts = {}) {
              truncated: full.length > pairChars };
   };
 
-  for (const line of raw.split('\n')) {
+  for (const line of linesOf(file, { maxLine: Infinity })) {
     if (!line || line.length < 20) continue;
     let o;
-    try { o = JSON.parse(line); } catch { continue; }
+    try { o = JSON.parse(line); } catch { malformed++; continue; }
     launchFacts.take(o);
 
-    if (o.timestamp) { if (!out.started) out.started = o.timestamp; out.ended = o.timestamp; }
     if (o.cwd && !out.cwd) out.cwd = o.cwd;
     if (o.gitBranch && !out.branch) out.branch = o.gitBranch;
     if (o.version && !out.version) out.version = o.version;
     if (o.type === 'ai-title' && o.aiTitle) out.title = o.aiTitle;
+    if (!window.includes(o.timestamp)) {
+      if (Date.parse(o.timestamp) < window.from && o.type === 'user' && !o.isSidechain && promptText(o) && turnAuthor(o) !== 'harness') opened = true;
+      continue;
+    }
+    if (o.timestamp) { out.started ??= o.timestamp; out.ended = o.timestamp; }
     if (o.attributionSkill) bump(out.skills, o.attributionSkill);
 
     if (o.type === 'system') {
@@ -143,6 +151,8 @@ export function extractSession(file, opts = {}) {
 
     if (o.type === 'assistant' && Array.isArray(o.message?.content)) {
       if (o.message.model) out.models.add(o.message.model);
+      trace.set(o.timestamp, o.message.model, o.effort ?? o.message.effort, o.message.id || o.uuid, !!o.isSidechain);
+      trace.bill(o.message.id || o.uuid, o.message.usage);
       if (pairChars && !o.isSidechain) {
         const txt = textOf(o.message);
         if (txt) { replyBuf.push(txt); replyTs = o.timestamp; }
@@ -150,6 +160,7 @@ export function extractSession(file, opts = {}) {
       for (const b of o.message.content) {
         if (b.type !== 'tool_use') continue;
         bump(out.toolCounts, b.name);
+        trace.tool(o.timestamp);
         const inp = b.input || {};
         let brief = '';
         if (b.name === 'Bash' && typeof inp.command === 'string') {
@@ -162,7 +173,7 @@ export function extractSession(file, opts = {}) {
           brief = String(inp.file_path);
         } else if (b.name === 'Agent' || b.name === 'Task') {
           bump(out.agentTypes, inp.subagent_type || 'default');
-          out.agents.push({ ts: o.timestamp, type: inp.subagent_type || 'default',
+          out.agents.push({ ts: o.timestamp, type: inp.subagent_type || 'default', requestedModel: inp.model ?? null,
                             description: scrubHead(String(inp.description || ''), 160),
                             sidechain: !!o.isSidechain });
           brief = String(inp.description || '');
@@ -182,6 +193,7 @@ export function extractSession(file, opts = {}) {
     // signal is stderr on the top-level toolUseResult, plus error-shaped text
     // in the result body.
     const tur = o.toolUseResult;
+    const beforeErrors = out.errors.length;
     if (tur && typeof tur === 'object' && typeof tur.stderr === 'string' && FAIL.test(tur.stderr)) {
       out.errors.push({ ts: o.timestamp, tool: 'Bash', call: '',
                         error: scrubHead(tur.stderr.trim(), 300) });
@@ -199,6 +211,8 @@ export function extractSession(file, opts = {}) {
       }
     }
 
+    if (out.errors.length > beforeErrors + 1 && out.errors[beforeErrors].call === '' &&
+        typeof tur?.stderr === 'string' && FAIL.test(tur.stderr)) out.errors.splice(beforeErrors, 1);
     const t = promptText(o);
     if (!t) continue;
     if (t.startsWith('[Request interrupted')) { out.interruptions++; continue; }
@@ -225,8 +239,9 @@ export function extractSession(file, opts = {}) {
   return {
     session: out.session, file: out.file, source: 'claude', launchedBy: launch.by, launch: launch.how,
     title: out.title, branch: out.branch,
-    cwd: out.cwd, cliVersion: out.version, models: [...out.models],
+    cwd: out.cwd, cliVersion: out.version, models: [...out.models], modelTrace: trace.segments, usage: trace.usage,
     started: out.started, ended: out.ended,
+    malformed,
     metrics: {
       userTurns: out.turnCount, agentPrompts: out.agentPrompts.length, sidechainTurns: out.sidechainTurns,
       correctionHints: out.correctionHints.length, interruptions: out.interruptions,
@@ -253,17 +268,19 @@ export function extractSession(file, opts = {}) {
   };
 }
 
-// What Codex writes in the user role itself: project instructions, environment, skills.
-const CODEX_SYSTEMISH = /^\s*(# AGENTS\.md instructions|<(environment_context|user_instructions|INSTRUCTIONS|skill|turn_aborted)\b)/;
-
 /** The same slice from a Codex rollout (~/.codex/sessions/**\/rollout-*.jsonl, packed or not): finished items, not raw responses. */
 export function extractCodexSession(file, opts = {}) {
   const { maxTurnChars = 1200, pairChars = 0 } = opts;
-  let meta = {};
+  const window = eventWindow(opts);
+  let malformed = 0;
+  const identity = threadIdentity(), trace = modelTrace(), spawns = new Map();
+  const compactions = new Map();
+  let meta = {}, speakerOf, activity = 0, completed = 0, turn = 0;
+  let totalUsage = null, context;
   const out = { started: null, ended: null, models: new Set(), userTurns: [], agentPrompts: [], correctionHints: [],
     interruptions: 0, compactions: 0, toolCounts: new Map(), bashShapes: new Map(), bashHeads: new Map(),
     errors: [], filesTouched: new Map(), agents: [] };
-  let reply = [], replyTs = null, opened = false;
+  let reply = [], replyTs = null;
   const takeReply = () => {
     if (!pairChars || !reply.length) { reply = []; return null; }
     const full = reply.join('\n').trim(); reply = [];
@@ -275,28 +292,66 @@ export function extractCodexSession(file, opts = {}) {
   for (const line of linesOf(file, { maxLine: Infinity })) {
     if (!line) continue;
     let o;
-    try { o = JSON.parse(line); } catch { continue; }
-    if (o.timestamp) { out.started ??= o.timestamp; out.ended = o.timestamp; }
+    try { o = JSON.parse(line); } catch { malformed++; continue; }
+    if (!identity.accept(o)) continue;
     const p = o.payload || {};
-    if (o.type === 'session_meta') { meta = p; continue; }
+    if (o.type === 'session_meta') { meta = p; speakerOf = codexSpeaker(codexLaunch(p)); continue; }
+    speakerOf ??= codexSpeaker(codexLaunch(meta));
+    speakerOf.observe(o);
+    if (!window.includes(o.timestamp)) {
+      if (Date.parse(o.timestamp) < window.from) {
+        if (o.type === 'turn_context') context = o;
+        if (p.type === 'item_completed' && p.item?.type === 'UserMessage')
+          speakerOf((p.item.content || []).map(x => x.text || '').join('\n').trim());
+      }
+      continue;
+    }
+    if (o.timestamp) { out.started ??= o.timestamp; out.ended = o.timestamp; }
+    if (context && o.type !== 'turn_context') {
+      trace.observe(context);
+      if (context.payload.model) out.models.add(context.payload.model);
+    }
+    context = null;
     if (o.type === 'turn_context' && p.model) out.models.add(p.model);
+    trace.observe(o);
+    if (o.type === 'token_usage_record' && p.model) out.models.add(p.model);
+    if (o.type === 'response_item' && p.type === 'function_call' && /(?:^|[.])spawn_agent$/.test(p.name)) {
+      let args = {};
+      try { args = JSON.parse(p.arguments); } catch { /* unknown requested settings */ }
+      const agent = { ts: o.timestamp, type: scrubHead(String(args.agent_type || 'default'), 100),
+        requestedModel: args.model ?? null, requestedEffort: args.reasoning_effort ?? null, confirmed: null };
+      out.agents.push(agent);
+      if (p.call_id) spawns.set(p.call_id, agent);
+    }
+    if (o.type === 'response_item' && p.type === 'function_call_output' && spawns.has(p.call_id)) {
+      let result;
+      try { result = JSON.parse(p.output); } catch { /* unrecognized output */ }
+      if (result?.agent_id || result?.task_name) { spawns.get(p.call_id).confirmed = true; completed++; }
+      spawns.delete(p.call_id);
+    }
+    if (o.type === 'event_msg' && p.type === 'task_started') turn++;
+    const marker = o.type === 'compacted' ? 'snapshot' : o.type === 'event_msg' && p.type === 'context_compacted'
+      ? 'event' : o.type === 'event_msg' && p.type === 'item_completed' && p.item?.type === 'ContextCompaction' ? 'item' : null;
+    if (marker) {
+      const counts = compactions.get(turn) || {};
+      counts[marker] = (counts[marker] || 0) + 1;
+      compactions.set(turn, counts);
+      continue;
+    }
     if (o.type !== 'event_msg') continue;
+    if (p.type === 'token_count') totalUsage = p.info?.total_token_usage ?? totalUsage;
     if (p.type === 'turn_aborted') { out.interruptions++; continue; }
-    if (p.type === 'context_compacted') { out.compactions++; continue; }
     if (p.type !== 'item_completed' || !p.item) continue;
     const item = p.item;
-    const text = (item.content || []).map((c) => c.text || '').join('\n').trim();
+    if (item.type === 'SubAgentActivity') { activity++; continue; }
+    if (!['UserMessage', 'AgentMessage', 'Reasoning', 'FunctionCallOutput'].includes(item.type)) trace.tool(o.timestamp);
+    const text = (Array.isArray(item.content) ? item.content : []).map((c) => c.text || '').join('\n').trim();
     if (item.type === 'UserMessage') {
-      if (!text || CODEX_SYSTEMISH.test(text)) continue;
-      const program = isToolTyped(text);
-      if (program && opened) continue;
+      const speaker = speakerOf(text);
+      if (speaker === 'harness' || speaker === 'program') continue;
       const entry = { ts: o.timestamp, uuid: item.id, text: scrubHead(text, maxTurnChars), truncated: text.length > maxTurnChars, chars: text.length };
       const prev = takeReply();
       if (prev) entry.prevReply = prev;
-      // a create_thread brief arrives as a tool result, so a spawned thread's first message is the user's
-      const launch = codexLaunch(meta);
-      const speaker = !program && (launch.by === 'user' || opened || launch.how === 'codex-thread') ? 'user' : 'brief';
-      opened = true;
       if (speaker !== 'user') { out.agentPrompts.push({ ...entry, speaker }); continue; }
       out.userTurns.push(entry);
       if (CORRECTION.test(text.slice(0, 800))) out.correctionHints.push(entry);
@@ -317,21 +372,23 @@ export function extractCodexSession(file, opts = {}) {
   }
   const top = opts.top || 40;
   const launch = codexLaunch(meta);
-  const session = meta.id || logName(file);
+  const session = meta.id || meta.session_id || logName(file);
+  for (const counts of compactions.values()) out.compactions += Math.max(...Object.values(counts));
   const title = codexTitles()[session];
   return {
-    session, file, source: 'codex', launchedBy: launch.by, launch: launch.how,
+    session, file, relatedThreads: identity.related, parent: meta.forked_from_id ?? null, source: 'codex', launchedBy: launch.by, launch: launch.how,
     title: title ? scrub(title) : null, branch: meta.git?.branch || null,
-    cwd: meta.cwd || null, cliVersion: meta.cli_version || null, models: [...out.models], started: out.started, ended: out.ended,
+    cwd: meta.cwd || null, cliVersion: meta.cli_version || null, models: [...out.models], modelTrace: trace.segments, usage: trace.usage ?? (!window.bounded || Date.parse(meta.timestamp) >= window.from ? totalUsage : null), started: out.started, ended: out.ended,
+    malformed,
     metrics: {
-      userTurns: out.userTurns.length, agentPrompts: out.agentPrompts.length, sidechainTurns: 0,
+      userTurns: out.userTurns.length, agentPrompts: out.agentPrompts.length, sidechainTurns: null,
       correctionHints: out.correctionHints.length, interruptions: out.interruptions, compactions: out.compactions,
       errors: out.errors.length, toolCalls: [...out.toolCounts.values()].reduce((a, b) => a + b, 0),
-      agentCalls: 0, skillCalls: 0, longTurns: 0, bytes: logBytes(file),
+      agentCalls: out.agents.length, confirmedSpawns: completed, agentActivities: activity, skillCalls: null, longTurns: null, hookCalls: null, bytes: logBytes(file),
     },
     tools: topN(out.toolCounts, top), bashHeads: topN(out.bashHeads, top),
     bashRepeats: topN(out.bashShapes, top).filter((r) => r.count >= 3), filesTouched: topN(out.filesTouched, top),
-    skillsActive: [], skillCalls: [], agentTypes: [], agents: [], hooks: [], hookErrors: [], longTurns: [],
+    skillsActive: [], skillCalls: [], agentTypes: [], agents: out.agents, hooks: [], hookErrors: [], longTurns: [],
     errors: out.errors.slice(0, 60), correctionHints: out.correctionHints, userTurns: out.userTurns, agentPrompts: out.agentPrompts,
   };
 }
@@ -339,7 +396,7 @@ export function extractCodexSession(file, opts = {}) {
 /** Claude transcript or Codex rollout, told apart by the first record. */
 export function extractAny(file, opts = {}) {
   const [first = ''] = linesOf(file, { maxLine: 512 });
-  return /"type":"session_meta"/.test(first) ? extractCodexSession(file, opts) : extractSession(file, opts);
+  return /"type"\s*:\s*"session_meta"/.test(first) ? extractCodexSession(file, opts) : extractSession(file, opts);
 }
 
 // ---------------------------------------------------------------------- CLI
@@ -353,7 +410,7 @@ function arg(name, fallback = null) {
 // The skill is installed as a symlink into the kit repo, so a raw string compare
 // never matched and every CLI silently did nothing (exit 0, no output).
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
-  let files = [];
+  let files = [], selection = selectionFromArgs(arg, f => process.argv.includes(f));
   const list = arg('sessions');
   if (list) {
     files = list.split(',').map((f) => f.trim()).filter(Boolean);
@@ -363,6 +420,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     const project = path.resolve(arg('project', process.cwd()));
     const metas = selectSessions(project, { ...selectionFromArgs(arg, (f) => process.argv.includes(f)),
       codex: !process.argv.includes('--no-codex') });
+    selection = metas.selection;
     files = metas.map((m) => m.file);
     console.error(metas.selection.label);
     if (arg('write-sessions')) writeSessionsFile(arg('write-sessions'), metas);
@@ -384,7 +442,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     process.exit(0);
   }
 
-  const opts = { maxTurnChars: Number(arg('max-turn-chars', 1200)), top: Number(arg('top', 40)),
+  const opts = { ...selection, maxTurnChars: Number(arg('max-turn-chars', 1200)), top: Number(arg('top', 40)),
                  pairChars: Number(arg('pairs', 0)) };
   const slices = [];
   for (const f of files) {
@@ -392,8 +450,11 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     catch (e) { console.error(`skip ${f}: ${e.message}`); }
   }
 
+  if (slices.length !== files.length || new Set(slices.map(s => s.session)).size !== files.length) {
+    throw new Error('Missing or duplicate session identity. Resolve the selection before reporting counts.');
+  }
   const out = arg('out');
-  const payload = { generated: new Date().toISOString(), sessions: slices.length, slices };
+  const payload = { generated: new Date().toISOString(), sessions: slices.length, selection, coverage: coverage(slices), slices };
   if (out) {
     fs.writeFileSync(out, JSON.stringify(payload, null, 2));
     const kb = (fs.statSync(out).size / 1024).toFixed(0);
@@ -403,7 +464,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
     for (const s of slices) {
       const m = s.metrics;
       const who = s.launchedBy === 'agent' ? `  [agent·${s.launch}]` : '';
-      console.log(`\n=== ${s.source === 'codex' ? 'codex ' : ''}${s.session.slice(0, 8)} ${s.title || '(no title)'}${who}`);
+      console.log(`\n=== ${s.source === 'codex' ? 'codex ' : ''}${s.session} ${s.title || '(no title)'}${who}`);
       console.log(`    ${(s.started || '').slice(0, 16)} → ${(s.ended || '').slice(0, 16)}  ${(m.bytes / 1048576).toFixed(1)}M  ${s.branch || ''}`);
       console.log(`    turns=${m.userTurns}${m.agentPrompts ? ` agent-prompts=${m.agentPrompts}` : ''} hints(regex)=${m.correctionHints} interrupts=${m.interruptions} ` +
                   `errors=${m.errors} tools=${m.toolCalls} agents=${m.agentCalls} skills=${m.skillCalls} compacts=${m.compactions}`);

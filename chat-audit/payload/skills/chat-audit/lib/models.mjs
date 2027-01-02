@@ -2,6 +2,7 @@
 // Resolve the audit's phase models without scanning transcripts or starting agents.
 import fs, { realpathSync } from 'node:fs';
 import path from 'node:path';
+import os from 'node:os';
 import { pathToFileURL } from 'node:url';
 
 const EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
@@ -26,6 +27,7 @@ export function resolveModels(config = {}) {
   const readerModel = config.agent_model ?? 'sonnet';
   const reader = { model: readerModel, effort: 'high' };
   const defaults = {
+    investigator: { model: 'opus', effort: 'high' },
     lens: reader,
     free_reader: reader,
     memory: reader,
@@ -42,7 +44,7 @@ export function resolveModels(config = {}) {
   ]));
 }
 
-export function readModelPlan(projectDir = process.cwd()) {
+export function readModelPlan(projectDir = process.cwd(), homeDir = os.homedir()) {
   const configPath = path.join(path.resolve(projectDir), '.claude', 'chat-audit.config.json');
   let config = {};
   let source = null;
@@ -51,6 +53,13 @@ export function readModelPlan(projectDir = process.cwd()) {
     source = configPath;
   } catch (error) {
     if (error.code !== 'ENOENT') throw new Error(`Cannot read audit config ${configPath}: ${error.message}`);
+  }
+  const home = path.join(homeDir, '.claude', 'chat-audit', 'home.md');
+  const policy = fs.existsSync(home) ? path.join(path.dirname(realpathSync(home)), 'audit-models.json') : null;
+  if (policy && fs.existsSync(policy)) {
+    const owner = JSON.parse(fs.readFileSync(policy, 'utf8'));
+    config = { ...config, ...owner, models: { ...config.models, ...owner.models } };
+    source = policy;
   }
   return { config: source, orchestrator: 'keep-current', phases: resolveModels(config) };
 }

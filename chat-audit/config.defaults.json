@@ -6,8 +6,12 @@
   "min_session_bytes": 2048,
   "exclude_current_session": true,
   "default_lenses": [
-    "friction",
-    "repetition"
+    "result",
+    "approach",
+    "interaction",
+    "context",
+    "review",
+    "tools"
   ],
   "report_dir": null,
   "nudge": false

@@ -3,8 +3,7 @@
 The other half of the picture. Analysis asks *what went wrong in the sessions*; this asks *what the project
 knows but never wrote down, and what it wrote down that is no longer true.*
 
-Skip only if recon found no memory anywhere — then the single finding is "there is no durable memory; here is
-what a first entry would hold", built from the strongest repeated facts in the slice.
+When no durable memory exists, check whether any reusable fact needed to survive and where it could travel.
 
 ## Four checks
 
@@ -35,27 +34,14 @@ Reports memory anchors that no longer resolve, by severity:
 Report `high` findings with the surrounding claim, not just the anchor — the anchor is the symptom, the claim
 is what the user has to judge.
 
-**3. Written and never used.** Measure it rather than guess:
+**3. Delivery and use.** Use `lib/memory-recall.mjs --project <dir> --sessions-file <run>/sessions.txt --json`
+for leads. Trace a decision from origin through storage and delivery to the action and its result. Check
+whether it still applied and whether the card, prompt, code or another source already delivered it. An open
+does not establish use. A missing open does not establish loss. Include a successful handoff as a control.
 
-```bash
-node .claude/skills/chat-audit/lib/memory-recall.mjs --project <dir> [--days N] [--knowledge <dir,dir>] [--json]
-```
-
-It lists, per code module, the sessions that worked on it and how many of them (or their agents, or Codex) opened
-its knowledge; the modules that get work and have no knowledge at all; and the knowledge files nobody opened.
-Knowledge roots default to the discovered memory; a project with people docs or another layout sets
-`memory_recall` in its config. A dated dump (an audit report, a day log) counted as module knowledge inflates
-every number — check the knowledge list it prints before trusting a rate.
-
-A module with work and no page is `missing`. A page that exists and was not opened by the sessions on its module
-is `exists-but-did-not-fire`: the fix is delivery (whatever starts the session names the page), not more text in
-it. A page opened and still not enough — re-investigation right after reading — is `exists-but-too-broad`, usually
-a page too long to find the answer in. Neither is worth deleting on your own initiative.
-
-**4. Rules that keep failing.** If the project keeps a log of past corrections (a learning log, a resolutions
-registry, a decisions file — recon found it or it does not exist), cross it against this run's findings. A
-problem that was addressed before and is back is the most important output the audit can produce: the previous
-fix had the wrong form, and repeating it produces the same result. Say so explicitly, with both dates.
+**4. Recurrence.** Compare the actual defect, rule version, deployment and eligible cases before and after.
+Distinguish a missing fact, a retrieval failure, misunderstanding, supersession and insufficient evidence.
+Choose the remedy that addresses the cause. Do not automate a judgment based on recurrence alone.
 
 ## Output of this mode
 

@@ -358,6 +358,7 @@ for (const k of Object.keys(agg).filter((k) => k.startsWith('rebuild:'))) {
 }
 
 const cCost = (v) => `≈${$(v.cost).padStart(7)} ${pct(v.cost, agg.cost).padStart(6)}`;
+console.log('Claude Code transcripts only. See extract coverage for Codex usage.');
 table('By origin (main session vs subagent type)', agg.byOrigin, [(v) => `calls ${String(v.calls).padStart(6)}`, cCost, (v) => `cr ${M(v.cr).padStart(6)}`, (v) => `out ${M(v.out).padStart(6)}`], 'cost', 30);
 table('By project', agg.byProject, [(v) => `calls ${String(v.calls).padStart(6)}`, cCost, (v) => `cr ${M(v.cr).padStart(6)}`]);
 table('By model', agg.byModel, [(v) => `calls ${String(v.calls).padStart(6)}`, cCost]);

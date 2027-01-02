@@ -24,7 +24,8 @@ import os from 'node:os';
 import { execFileSync } from 'node:child_process';
 import { scrub } from './scrub.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText } from './origin.mjs';
-import { isToolTyped, turnAuthor } from './tool-typed.mjs';
+import { threadIdentity } from './codex-events.mjs';
+import { codexSpeaker, turnAuthor } from './tool-typed.mjs';
 import { codexLogDirs, codexLogs, logBytes, logChunks, logName, skipBroken } from './codex-log.mjs';
 
 const HOME = os.homedir();
@@ -204,6 +205,7 @@ export function sessionMeta(file) {
   let title = null, agentName = null, branch = null, cwd = null, version = null;
   let first = null, last = null, userTurns = 0, sidechains = 0, firstPrompt = null;
   const launchFacts = claudeFactsCollector();
+  let opened = false;
   eachLine(file, (line) => {
     if (!line || line.length < 20) return;
     if (!META_MARKERS.some((m) => line.includes(m))) {
@@ -228,7 +230,10 @@ export function sessionMeta(file) {
       else {
         firstPrompt ??= text;
         const author = turnAuthor(o);
-        if (author === 'user' || author === null) userTurns++;
+        if (author === 'harness') return;
+        const launch = claudeLaunch(launchFacts.facts);
+        if (author !== 'program' && launch.how !== 'headless' && (opened || launch.by === 'user')) userTurns++;
+        opened = true;
       }
     }
   });
@@ -261,34 +266,62 @@ const toMs = (v) => {
  * plus the listSessions filters (scope, by, grep, exclude, includeAuto, codex, limit).
  * Returns the metas with `.selection = { source, since, until, count, claude, codex, bytes, label }` — the denominator.
  */
+export function resolveSelection(all, wanted) {
+  const picked = new Map();
+  for (const w of wanted) {
+    const name = logName(w);
+    const exact = all.filter(m => path.resolve(m.file) === path.resolve(w));
+    const named = exact.length ? exact : all.filter(m => logName(m.file) === name || m.session === name);
+    const matches = named.length ? named : all.filter(m => m.session.startsWith(name));
+    if (matches.length !== 1) throw new Error(`${matches.length ? 'ambiguous' : 'missing'} session: ${w} (${matches.length} matches)`);
+    picked.set(matches[0].file, matches[0]);
+  }
+  return [...picked.values()];
+}
+
+function excludeSessions(all, excluded) {
+  const skip = new Set();
+  for (const id of excluded.filter(Boolean)) {
+    const exact = all.filter(m => m.session === id);
+    const hits = exact.length ? exact : all.filter(m => m.session.startsWith(id));
+    if (hits.length > 1) throw new Error(`ambiguous exclusion: ${id}; use full session ids`);
+    if (hits.length) skip.add(hits[0]);
+  }
+  return all.filter(m => !skip.has(m));
+}
+
 export function selectSessions(projectDir, opts = {}) {
   const { sessionsFile = null } = opts;
   let metas, source;
   if (sessionsFile) {
-    const wanted = fs.readFileSync(sessionsFile, 'utf8').split('\n').map((l) => l.replace(/#.*/, '').trim()).filter(Boolean);
+    const lines = fs.readFileSync(sessionsFile, 'utf8').split('\n');
+    const window = lines.find(l => l.startsWith('# audit-window '));
+    if (window) {
+      const saved = JSON.parse(window.slice('# audit-window '.length));
+      opts = { ...opts, since: opts.since || saved.since, until: opts.until || saved.until,
+        overlap: opts.overlap || saved.overlap };
+    }
+    const wanted = lines.map(l => l.trim()).filter(l => l && !l.startsWith('#'));
     if (!wanted.length) throw new Error(`sessions file ${sessionsFile} is empty`);
     // resolved against Codex too: a tool that cannot read Codex drops those entries below, it does not call them missing
-    const all = listSessions(projectDir, { ...opts, codex: true, days: null, since: null, until: null, limit: null, includeAuto: true });
-    const byFile = new Map(all.map((m) => [path.resolve(m.file), m]));
-    // A list written last week names `….jsonl`; Codex has packed or archived the file since, the log is the same.
-    const byName = new Map(all.map((m) => [logName(m.file), m]));
-    const picked = new Map();
-    const missing = [];
-    for (const w of wanted) {
-      const hit = byFile.get(path.resolve(w)) || byName.get(logName(w)) || all.find((m) => m.session.startsWith(logName(w)));
-      if (hit) picked.set(hit.file, hit); else missing.push(w);
-    }
-    if (missing.length) console.error(`sessions file: ${missing.length} entr${missing.length > 1 ? 'ies' : 'y'} matched no session: ${missing.slice(0, 5).join(', ')}`);
-    metas = [...picked.values()];
-    if (!opts.codex) metas = metas.filter((m) => m.source !== 'codex');
+    const all = listSessions(projectDir, { ...opts, codex: true, exclude: [], days: null, since: null, until: null, limit: null, includeAuto: true });
+    const picked = resolveSelection(all, wanted);
+    const from = opts.since ? toMs(opts.since) : opts.days ? Date.now() - opts.days * 86400000 : -Infinity;
+    const to = opts.until ? toMs(opts.until) : Infinity;
+    metas = excludeSessions(picked, opts.exclude || []).filter(m => {
+      const t = Date.parse(m.started || m.mtime);
+      return (opts.overlap ? Date.parse(m.ended || m.mtime) : t) >= from && t < to && (opts.codex !== false || m.source !== 'codex');
+    });
+    if (opts.limit) metas = metas.slice(0, opts.limit);
     source = `file ${path.basename(sessionsFile)}`;
   } else {
     metas = listSessions(projectDir, opts);
     source = opts.since || opts.until ? 'window' : opts.days ? `last ${opts.days} days` : 'all';
   }
+  eventWindow(opts);
   const claude = metas.filter((m) => m.source !== 'codex').length;
   const bytes = metas.reduce((a, m) => a + m.bytes, 0);
-  const sel = { source, since: opts.since ?? null, until: opts.until ?? null, days: opts.days ?? null,
+  const sel = { source, overlap: !!opts.overlap, since: opts.since ?? null, until: opts.until ?? null, days: opts.days ?? null,
     count: metas.length, claude, codex: metas.length - claude, bytes };
   sel.label = `sessions: ${sel.count} (${claude} claude, ${sel.codex} codex, ${(bytes / 1048576).toFixed(0)} MB) · ${source}`
     + `${opts.since ? ` · since ${opts.since}` : ''}${opts.until ? ` · until ${opts.until}` : ''}`;
@@ -297,6 +330,18 @@ export function selectSessions(projectDir, opts = {}) {
 }
 
 /** The selection flags every collector shares, read from argv: --sessions-file, --since, --until, --days, --scope, --by, --limit. */
+export function eventWindow(opts = {}) {
+  const from = opts.since ? toMs(opts.since) : opts.days ? Date.now() - opts.days * 86400000 : -Infinity;
+  const until = opts.until ? toMs(opts.until) : Infinity;
+  if (!(from < until)) throw Error('Invalid audit window');
+  const bounded = Number.isFinite(from) || Number.isFinite(until);
+  return { from, until, bounded, includes(ts) {
+    if (!bounded) return true;
+    const at = Date.parse(ts);
+    return at >= from && at < until;
+  } };
+}
+
 export function selectionFromArgs(arg, has = () => false) {
   return {
     scope: arg('scope', 'subtree'),
@@ -304,14 +349,17 @@ export function selectionFromArgs(arg, has = () => false) {
     since: arg('since'), until: arg('until'),
     sessionsFile: arg('sessions-file'),
     limit: arg('limit') ? Number(arg('limit')) : null,
+    exclude: (arg('exclude', '') || '').split(',').map(s => s.trim()).filter(Boolean),
     by: arg('by'),
-    includeAuto: has('--include-auto'),
+    overlap: has('--overlap'), includeAuto: has('--include-auto'),
   };
 }
 
 /** Writes the selected set so the next collector (or `runs.mjs record --sessions-file`) reads exactly this set. */
 export function writeSessionsFile(file, metas) {
-  fs.writeFileSync(file, `# ${metas.selection?.label || 'sessions'}\n${metas.map((m) => m.file).join('\n')}\n`);
+  const { since, until, days, overlap } = metas.selection || {};
+  const window = { since: since || (days ? new Date(Date.now() - days * 86400000).toISOString() : null), until: until || new Date().toISOString(), overlap };
+  fs.writeFileSync(file, `# audit-window ${JSON.stringify(window)}\n# ${metas.selection?.label || 'sessions'}\n${metas.map((m) => m.file).join('\n')}\n`);
 }
 
 export function listSessions(projectDir, opts = {}) {
@@ -329,19 +377,20 @@ export function listSessions(projectDir, opts = {}) {
       const file = path.join(folder, f);
       let st;
       try { st = fs.statSync(file); } catch { continue; }
-      if (cutoff && st.mtime.getTime() < cutoff) continue;
+      if (cutoff && st.mtime.getTime() < cutoff && process.platform !== 'win32') continue;
       if (st.size < 2048) continue; // empty / aborted session
-      if (excluded.some((x) => path.basename(f, '.jsonl').startsWith(x))) continue;
       rows.push(file);
     }
   }
   let metas = rows.map((f) => { try { return sessionMeta(f); } catch { return null; } }).filter(Boolean);
   // The user also chats in Codex, not only delegates to it: its sessions are part of "the last chats".
   // Opt-in for callers that parse the files as Claude transcripts (extract, agents, agent-cost).
-  if (codex) metas.push(...codexSessions(projectDir, { scope, cutoff }).filter((m) => !excluded.some((x) => m.session.startsWith(x))));
+  if (codex) metas.push(...codexSessions(projectDir, { scope, cutoff }));
+  metas = excludeSessions(metas, excluded);
   // mtime above is only a cheap pre-filter: a session resumed today but STARTED months ago is not
   // "the last N days" (two such sessions slipped into a 14-day audit, 2026-09-06).
-  if (cutoff) metas = metas.filter((m) => !m.started || Date.parse(m.started) >= cutoff);
+  if (cutoff) metas = metas.filter(m => opts.overlap
+    ? Date.parse(m.ended || m.mtime) >= cutoff : !m.started || Date.parse(m.started) >= cutoff);
   if (upper) metas = metas.filter((m) => Date.parse(m.started || m.mtime) < upper);
   const autoExcluded = metas.filter((m) => m.auto).length;
   if (!includeAuto) metas = metas.filter((m) => !m.auto);
@@ -370,37 +419,44 @@ export function codexTitles() {
   return out;
 }
 
-const codexText = (line) => {
-  try { return (JSON.parse(line).payload?.item?.content || []).map((b) => b?.text ?? '').join('\n').trim(); } catch { return ''; }   // a line still being written
-};
-
 /** Codex rollouts (live and archived, packed or not) whose cwd belongs to the project, in the same shape as sessionMeta. */
 export function codexSessions(projectDir, { scope = 'subtree', cutoff = null } = {}) {
   const titles = codexTitles();
   const out = [];
   for (const file of codexLogs(codexLogDirs(CODEX_HOME))) {
     const st = fs.statSync(file);
-    if (cutoff && st.mtime.getTime() < cutoff) continue;
+    if (cutoff && st.mtime.getTime() < cutoff && process.platform !== 'win32') continue;
     // The first line names the cwd: a rollout of another project is dropped after one line, never scanned.
-    let meta = null, head = true;
+    const identity = threadIdentity();
+    let meta = null, head = true, speaker;
     let last = null, userTurns = 0, cwd = '', skip = false;
     try {
       eachLine(file, (line) => {
         if (head) {
           head = false;
           try { meta = JSON.parse(line).payload; } catch { skip = true; return false; }
-          cwd = meta?.cwd || '';
+          if (!meta) { skip = true; return false; }
+          speaker = codexSpeaker(codexLaunch(meta));
+          cwd = meta.cwd || '';
           if (scope !== 'all' && !(scope === 'exact' ? path.resolve(cwd) === projectDir : isInside(projectDir, cwd))) { skip = true; return false; }
         }
-        if (line.includes('"type":"UserMessage"') && !isToolTyped(codexText(line))) userTurns++;   // event_msg item_completed, as forks.mjs counts them
+        if (line.includes('UserMessage') || line.includes('AgentMessage') || line.includes('session_meta') || line.includes('create_thread')) {
+          let o;
+          try { o = JSON.parse(line); } catch { return; }
+          if (!identity.accept(o)) return;
+          const p = o.payload;
+          speaker.observe(o);
+          if (o.type === 'event_msg' && p?.type === 'item_completed' && p.item?.type === 'UserMessage'
+              && speaker((p.item.content || []).map(b => b.text || '').join('\n').trim()) === 'user') userTurns++;
+        }
         const m = /^\{"timestamp":"([^"]+)"/.exec(line);
         if (m) last = m[1];
       });
     } catch (e) { skipBroken(e); continue; }
-    if (skip) continue;
+    if (skip || !meta) continue;
     const launch = codexLaunch(meta);
     out.push({
-      source: 'codex', session: meta.id || logName(file), file,
+      source: 'codex', session: meta.id || meta.session_id || logName(file), file,
       launchedBy: launch.by, launch: launch.how,
       title: titles[meta.id] ? scrub(titles[meta.id]) : null, agentName: null, branch: meta.git?.branch || null, cwd,
       version: meta.cli_version || null, started: meta.timestamp || null, ended: last,
@@ -538,7 +594,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
       for (const m of metas) {
         const who = `${m.source === 'codex' ? 'codex ' : ''}${m.launchedBy === 'agent' ? `agent·${m.launch}` : 'user'}`;
         console.log(`${(m.started || '').slice(0, 16).replace('T', ' ')}  ${mb(m.bytes).padStart(6)}  ` +
-          `turns=${String(m.userTurns).padStart(3)}  ${m.session.slice(0, 8)}  ${who.padEnd(18)}  ${m.title || m.agentName || '(no title)'}` +
+          `turns=${String(m.userTurns).padStart(3)}  ${m.session}  ${who.padEnd(18)}  ${m.title || m.agentName || '(no title)'}` +
           `${m.branch && m.branch !== 'main' ? '  [' + m.branch + ']' : ''}`);
       }
     }

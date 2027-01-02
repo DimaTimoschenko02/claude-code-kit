@@ -10,7 +10,7 @@ import { readModelPlan, resolveModels } from '../payload/skills/chat-audit/lib/m
 test('a global install needs no project config and never inherits the main model', () => {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-models-'));
   try {
-    const plan = readModelPlan(root);
+    const plan = readModelPlan(root, root);
     assert.equal(plan.config, null);
     assert.equal(plan.orchestrator, 'keep-current');
     assert.equal(plan.phases.lens.model, 'sonnet');
@@ -41,13 +41,13 @@ test('the project can override one phase without changing the other phases', () 
     fs.mkdirSync(path.join(root, '.claude'));
     const file = path.join(root, '.claude', 'chat-audit.config.json');
     fs.writeFileSync(file, '\uFEFF' + JSON.stringify({ models: { synthesis: { model: 'opus', effort: 'xhigh' } } }));
-    const plan = readModelPlan(root);
+    const plan = readModelPlan(root, root);
     assert.equal(plan.config, file);
     assert.equal(plan.phases.synthesis.model, 'opus');
     assert.equal(plan.phases.synthesis.effort, 'xhigh');
     assert.equal(plan.phases.lens.model, 'sonnet');
     fs.writeFileSync(file, '{broken');
-    assert.throws(() => readModelPlan(root), /Cannot read audit config/);
+    assert.throws(() => readModelPlan(root, root), /Cannot read audit config/);
   } finally { fs.rmSync(root, { recursive: true }); }
 });
 

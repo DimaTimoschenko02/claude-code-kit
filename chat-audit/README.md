@@ -1,9 +1,9 @@
 # chat-audit
 
-Audit your own Claude Code sessions to find how the work could go better — friction, repeated manual work,
+Audit your own Claude Code and Codex sessions to find how the work could go better — friction, repeated manual work,
 knowledge that never got written down, rules that exist but never fire.
 
-Tier-2 package: a skill (router + 7 modes), seven dependency-free Node extractors, and one advisory hook.
+Tier-2 package: a skill (router + 7 modes), dependency-free Node collectors, and one advisory hook.
 
 ## The problem it solves
 
@@ -136,7 +136,7 @@ you commit.
   "max_sessions": 20,
   "max_slice_kb": 600,
   "exclude_current_session": true, // it's still being written, and it contains the skill's own instructions
-  "default_lenses": ["friction", "repetition"],
+  "default_lenses": ["result", "approach", "interaction", "context", "review", "tools"],
   "report_dir": null,             // null -> the memory location discovery found
   "nudge": false,                 // the UserPromptSubmit nudge; off by default since 1.1.0 — it fired on any
                                   // mention of the word "chat-audit"; set true if you want the reminder
@@ -193,6 +193,9 @@ The frequency and drift analysis is a generalized port of three tools built for 
   1872 sessions of one machine's projects). `codex-log.mjs` is now the one place that lists Codex logs and reads their
   bytes: packed and unpacked copies are one session, a cut log is reported and skipped, a Node without zstd stops the run
   with the version it needs. `bytes` of a packed session is its unpacked size.
+- **1.19.0** (2027-01-02) — Six outcome questions, a dated method review (`lib/method.mjs`) and explicit
+  coverage by client. Report proxy trends separately from verified outcomes. Preserve historical lens names.
+  Validate full session identities and distinguish nested threads, tool requests, observations and unknowns.
 - **1.18.0** (2026-12-28) — `runs.mjs refresh --view-only`: rebuild `runs.md` from the log and catalogue, without
   history notes, transcripts or the lock. Why: the vault autosync ran a full measuring refresh on every change of the
   audit inputs; it outgrew the caller's 2-minute limit, was killed and retried every 30 minutes, about 500 GB of disk

@@ -3,24 +3,35 @@
 Inventory what the project already has, before reading a single session. Without this the audit "discovers"
 things that were solved months ago, and — worse — cannot tell a missing rule from a rule that failed.
 
-## Run
+## Before a broad run
 
-First, whether what already exists works — the inventory below says what is there, not whether it does:
+Generate `node .claude/skills/chat-audit/lib/method.mjs --project <dir> > <run>/review.json`.
+Read the last report and changed instructions. Compare the models doing the work **and** grading it,
+client versions, settings, available tools, event formats and local obligations. Check current official
+Anthropic and OpenAI guidance even when model names are unchanged. Record the URL, UTC date visited,
+applicable surface and actual recommendation. A public API default does not establish a CLI setting.
+Use public model names only when searching. Local obligations still apply.
+
+For each lens choose `keep`, `remeasure`, `historical` or `unavailable`, with the reason and a falsifiable test.
+If a disputed instruction might be obsolete, use matched inputs, settings and acceptance criteria with and
+without just that instruction. Include a known failure, a successful alternative and uncertain evidence.
+Use isolated fixtures for protections. Leave unresolved comparisons open. Record changes since last run
+and gaps. Run the same command with `--check <run>/review.json` without redirection. It validates fields
+and local versions, not the truth of a source. If sources are unavailable, report that gap and defer
+dependent judgments. A new model release alone does not change a rule.
+
+## Prior evidence
+
+Read the inventory below, then go to selection. After budget approval, before dispatch:
 
 ```bash
 node .claude/skills/chat-audit/lib/effect.mjs --project <dir>
-```
-
-One row per ledger change (`type:"change"` lines, see `land.md`), then one per artifact changed in git without a
-line — liveness since its latest change. Carry the rows into the inventory: `dead`, `no-effect`, `harmful` and
-`decaying` are findings before any session is read; `untested` (a guard that never fired since) is never cited as
-working; `unmeasurable` rows are listed so the user can add a signal or accept them on faith.
-
-Then everything recorded as «check later» — before any session is read, without the owner having to remember it:
-
-```bash
 node .claude/skills/chat-audit/lib/deferred.mjs --project <dir> --out <run>/deferred.json
 ```
+
+Use `--first-run` only for a confirmed new project with no previous ledger. Check the reason for missing
+data on existing projects. A change with no observable occasion remains untested. Verify trends on actual
+eligible cases before proposing changes. A recorded recheck takes precedence over proxy movement.
 
 It reads the ledger's pending and deferred findings plus every source in `deferred.sources` of the project config
 (a debt block, «Not done» sections of past audit notes, method gaps, cards with a check date, open infra cases, lenses
@@ -45,8 +56,8 @@ and the headings of instruction files are enough to recognize "this ground is co
 `.claude/memory/`, a symlink pointing into a vault, a directory inside the transcript folder, a `.remember`
 plugin dir, or nothing. All of these occur in real setups; assume none of them.
 
-- Multiple locations → ask which is durable memory. Do not guess.
-- No memory anywhere → that is finding #1 of this audit, and `memory-audit.md` becomes "propose starting one".
+- Resolve durable destinations from project rules. Ask only for an unresolved choice.
+- If none is visible, check other durable sources and establish the impact of any missing knowledge.
 
 **3. What the instructions already promise.** Read the headings of `CLAUDE.md` / `AGENTS.md` — the section list,
 not the prose. A heading is enough to know a topic is claimed. During analysis, a finding that lands on a
@@ -71,11 +82,8 @@ deferred: <n> items in <k> sources — overdue <n> · no date <n> · no check <n
 claimed:  <headings of CLAUDE.md / AGENTS.md>
 ```
 
-A collector (`memory-recall.mjs`, `analyze.mjs`, `effect.mjs`, `deferred.mjs`) that exits non-zero or prints an empty result stops the run:
-fix the cause, never continue with a blank section. `effect.mjs` prints its denominators — ledger lines, unique ids, duplicate
-copies skipped, measured, no signal, unsupported metric — quote those, not one total.
-
-Then go to `select.md`.
+Follow `select.md` for scope approval. A broken collector blocks claims using it. Resolve the error
+or explicitly report the missing source, affected counts and limits. A clean empty result is valid.
 
 ## Do not
 

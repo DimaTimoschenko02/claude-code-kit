@@ -19,7 +19,7 @@ import { pathToFileURL } from 'node:url';
 import path from 'node:path';
 import { createHash } from 'node:crypto';
 import { scrubHead } from './scrub.mjs';
-import { selectSessions, selectionFromArgs, writeSessionsFile, linesOf } from './discover.mjs';
+import { eventWindow, selectSessions, selectionFromArgs, writeSessionsFile, linesOf } from './discover.mjs';
 
 /** Subagent transcripts of a session: <folder>/<session id>/subagents/**.jsonl */
 function subagentFiles(sessionFile) {
@@ -129,13 +129,13 @@ const top = (m, n) => [...m.entries()].sort((a, b) => b[1] - a[1]).slice(0, n);
 export function analyze(projectDir, opts = {}) {
   const { scope = 'subtree', days = null } = opts;
   // The session set is the shared one (discover.selectSessions): the same files and window as extract and memory-recall.
-  const metas = (opts.sessions || selectSessions(projectDir, {
+  const selected = opts.sessions || selectSessions(projectDir, {
     scope, days, since: opts.since ?? null, until: opts.until ?? null, sessionsFile: opts.sessionsFile ?? null,
-    by: opts.by ?? null, includeAuto: opts.includeAuto ?? false, codex: false,
-  })).filter((m) => m.source !== 'codex');
-  const selection = opts.sessions?.selection || metas.selection;
-  const cutoff = opts.since ? Date.parse(opts.since) : days ? Date.now() - days * 86400000 : null;
-  const upper = opts.until ? Date.parse(opts.until) : null;
+    by: opts.by ?? null, includeAuto: opts.includeAuto ?? false, codex: true,
+  });
+  const metas = selected.filter((m) => m.source !== 'codex');
+  const selection = selected.selection;
+  const window = eventWindow(selection || opts);
 
   const D = {
     tools: new Map(), bins: new Map(), cmdNorm: new Map(), cmdExample: new Map(),
@@ -147,6 +147,7 @@ export function analyze(projectDir, opts = {}) {
     sessions: new Set(), days: new Set(), outTokens: 0, models: new Map(),
   };
   const lastSeen = new Map();     // `${sid} ${norm}` -> seq
+  const billed = new Set();
   const seenResult = new Set();   // dedupe (session, tool_use_id): results appear twice
   let seq = 0, files = 0, lines = 0, subFiles = 0;
 
@@ -169,8 +170,7 @@ export function analyze(projectDir, opts = {}) {
         try { rec = JSON.parse(line); } catch { continue; }
 
         const ts = rec.timestamp;
-        if (cutoff && ts && Date.parse(ts) < cutoff) continue;
-        if (upper && ts && Date.parse(ts) >= upper) continue;
+        if (!window.includes(ts)) continue;
         if (sub) {
           if (rec.type === 'assistant' && Array.isArray(rec.message?.content)) {
             for (const b of rec.message.content) {
@@ -181,7 +181,7 @@ export function analyze(projectDir, opts = {}) {
           }
           continue;
         }
-        const sid = rec.sessionId || rec.session_id || '?';
+        const sid = rec.sessionId || rec.session_id || path.basename(fpath, '.jsonl');
         D.sessions.add(sid);
         if (ts) D.days.add(ts.slice(0, 10));
 
@@ -227,8 +227,12 @@ export function analyze(projectDir, opts = {}) {
 
         if (rec.type !== 'assistant') continue;
         const msg = rec.message || {};
-        if (msg.model) bump(D.models, msg.model);
-        D.outTokens += msg.usage?.output_tokens || 0;
+        const key = msg.id && `${sid}:${msg.id}:${rec.requestId || ''}`;
+        if (!key || !billed.has(key)) {
+          if (msg.model) bump(D.models, msg.model);
+          D.outTokens += msg.usage?.output_tokens || 0;
+          if (key && msg.usage) billed.add(key);
+        }
         if (!Array.isArray(msg.content)) continue;
 
         for (const block of msg.content) {
@@ -281,7 +285,7 @@ export function analyze(projectDir, opts = {}) {
   const n = opts.top || 25;
   return {
     selection: selection?.label ?? null,
-    scanned: { files, subagentFiles: subFiles, lines, sessions: D.sessions.size, days: D.days.size, outputTokens: D.outTokens },
+    scanned: { source: 'claude', codexExcluded: selected.length - metas.length, files, subagentFiles: subFiles, lines, sessions: D.sessions.size, days: D.days.size, outputTokens: D.outTokens },
     models: top(D.models, 10).map(([key, count]) => ({ key, count })),
     tools: top(D.tools, n).map(([key, count]) => ({ key, count })),
     bash: top(D.bins, n).map(([key, count]) => ({ key, count })),
@@ -319,7 +323,7 @@ function arg(name, fallback = null) {
 function printReport(r, sections) {
   const has = (s) => sections.includes('all') || sections.includes(s);
   const s = r.scanned;
-  console.log(`${r.selection || 'sessions: ?'}\nscanned: ${s.files} files (${s.subagentFiles} subagent) · ${s.sessions} sessions · ${s.days} days · ${(s.outputTokens / 1000).toFixed(0)}k output tokens\n`);
+  console.log(`${r.selection || 'sessions: ?'}\nClaude only (${s.codexExcluded} Codex excluded): ${s.files} files (${s.subagentFiles} subagent) · ${s.sessions} sessions · ${s.days} days · ${(s.outputTokens / 1000).toFixed(0)}k output tokens\n`);
   const table = (title, rows, fmt) => {
     if (!rows.length) return;
     console.log(`─── ${title}`);
@@ -353,7 +357,7 @@ function printReport(r, sections) {
 if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.argv[1])).href) {
   const project = path.resolve(arg('project', process.cwd()));
   const sel = selectionFromArgs(arg, (f) => process.argv.includes(f));
-  const sessions = selectSessions(project, { ...sel, codex: false });
+  const sessions = selectSessions(project, { ...sel, codex: true });
   if (arg('write-sessions')) writeSessionsFile(arg('write-sessions'), sessions);
   console.error(sessions.selection.label);
   const r = analyze(project, { ...sel, sessions, top: Number(arg('top', 25)) });

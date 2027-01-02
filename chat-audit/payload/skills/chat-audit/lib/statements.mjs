@@ -34,7 +34,7 @@ async function chatStatements(scopeDef, sinceMs, emit) {
     for (const p of pairs) { if (p.kind === 'brief') continue; emit(fromPair(p)); n++; }   // an agent's brief, not the user
   }
   for (const { file, launch } of codexFiles(scopeDef, sinceMs)) {
-    if (launch.by === 'agent') continue;   // a prompt delegated by another session, not the user
+    if (launch.how === 'codex-subagent') continue;
     const { pairs } = await pairsFromCodex(file, { project: scope, keepOrphans: true, sinceMs });
     for (const p of pairs) { emit(fromPair(p)); n++; }
   }
@@ -71,16 +71,16 @@ function ghLines(endpoint, jq) {
 }
 
 function prStatements(repo, sinceIso, project, emit) {
-  const pick = '.[] | {id, body, created_at, html_url, path, line, diff_hunk, in_reply_to_id, pr: (.pull_request_url // .issue_url)}';
+  const pick = '.[] | {id, author: .user.login, authorType: .user.type, body, created_at, html_url, path, line, diff_hunk, in_reply_to_id, pr: (.pull_request_url // .issue_url)}';
   const review = ghLines(`repos/${repo}/pulls/comments?per_page=100&since=${sinceIso}`, pick);
   const issue = ghLines(`repos/${repo}/issues/comments?per_page=100&since=${sinceIso}`, pick);
   let kept = 0, total = 0;
   for (const [kind, list] of [['review', review], ['issue', issue]]) {
     for (const c of list) {
       total++;
-      if (c.created_at < sinceIso || !isUserComment(c, { threaded: kind === 'review' })) continue;
+      if (c.authorType === 'Bot' || c.created_at < sinceIso || !isUserComment(c, { threaded: kind === 'review' })) continue;
       kept++;
-      emit({ source: 'pr-' + kind, project, anchor: { url: c.html_url, path: c.path || null, line: c.line || null }, ts: c.created_at,
+      emit({ source: 'pr-' + kind, project, account: c.author, attribution: 'unverified', anchor: { url: c.html_url, path: c.path || null, line: c.line || null }, ts: c.created_at,
         kind: c.in_reply_to_id ? 'reply' : 'comment', text: cut(c.body), context: c.diff_hunk ? cut(c.diff_hunk, 800) : null, tags: [], cls: null });
     }
   }

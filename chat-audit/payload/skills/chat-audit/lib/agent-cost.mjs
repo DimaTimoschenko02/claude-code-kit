@@ -18,6 +18,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
+import { isCodexLog } from './codex-log.mjs';
 import { listSessions } from './discover.mjs';
 
 const ZERO = () => ({ calls: 0, msgs: 0, out: 0, in: 0, cacheCreate: 0, cacheRead: 0, perCall: [] });
@@ -33,8 +34,10 @@ function usageOf(file) {
     let o; try { o = JSON.parse(line); } catch { continue; }
     if (o.type !== 'assistant' || !o.message?.usage) continue;
     const id = `${o.message.id}:${o.requestId}`;
-    if (seen.has(id)) continue;
-    seen.add(id);
+    if (o.message.id || o.requestId) {
+      if (seen.has(id)) continue;
+      seen.add(id);
+    }
     const g = o.message.usage;
     u.msgs++; u.out += g.output_tokens || 0; u.in += g.input_tokens || 0;
     u.cacheCreate += g.cache_creation_input_tokens || 0; u.cacheRead += g.cache_read_input_tokens || 0;
@@ -47,12 +50,13 @@ export function agentCost(sessionFiles) {
   const byType = new Map();
   const perSession = [];
   for (const f of sessionFiles) {
+    if (isCodexLog(f)) continue;
     const dir = f.replace(/\.jsonl$/, '');
     const main = usageOf(f);
-    const s = { session: path.basename(dir).slice(0, 8), main, agents: ZERO(), types: {} };
+    const s = { session: path.basename(dir), main, agents: ZERO(), types: {} };
     const sub = path.join(dir, 'subagents');
     let metas = [];
-    try { metas = fs.readdirSync(sub).filter((n) => n.endsWith('.meta.json')); } catch { /* no agents */ }
+    try { metas = fs.readdirSync(sub, { recursive: true }).filter((n) => n.endsWith('.meta.json')); } catch { /* no agents */ }
     for (const m of metas) {
       let meta; try { meta = JSON.parse(fs.readFileSync(path.join(sub, m), 'utf8')); } catch { continue; }
       const type = meta.agentType || 'unknown';
@@ -72,7 +76,7 @@ export function agentCost(sessionFiles) {
   })).sort((a, b) => b.out - a.out);
   const tot = (k) => perSession.reduce((a, s) => a + s.agents[k], 0);
   const totMain = (k) => perSession.reduce((a, s) => a + s.main[k], 0);
-  return { sessions: perSession.length, types,
+  return { source: 'claude', codexExcluded: sessionFiles.length - perSession.length, sessions: perSession.length, types,
            totals: { agents: { calls: tot('calls'), out: tot('out'), cacheCreate: tot('cacheCreate'), cacheRead: tot('cacheRead') },
                      main: { out: totMain('out'), cacheCreate: totMain('cacheCreate'), cacheRead: totMain('cacheRead') } },
            perSession: perSession.map((s) => ({ session: s.session, mainOut: s.main.out, agentCalls: s.agents.calls,
@@ -101,7 +105,7 @@ if (process.argv[1] && import.meta.url === pathToFileURL(realpathSync(process.ar
   if (process.argv.includes('--json')) {
     console.log(JSON.stringify(r, null, 2));
   } else {
-    console.log(`sessions=${r.sessions}  agent calls=${r.totals.agents.calls}`);
+    console.log(`Claude only (${r.codexExcluded} Codex excluded): sessions=${r.sessions}  agent calls=${r.totals.agents.calls}`);
     console.log(`output tokens: main=${k(r.totals.main.out)}  agents=${k(r.totals.agents.out)}  (agents ${(100 * r.totals.agents.out / (r.totals.main.out + r.totals.agents.out)).toFixed(0)}%)`);
     console.log(`cache read:    main=${k(r.totals.main.cacheRead)}  agents=${k(r.totals.agents.cacheRead)}`);
     console.log('\ntype                          calls   msgs     out   med/call  max/call  cache_create  cache_read');

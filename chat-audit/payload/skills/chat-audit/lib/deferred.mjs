@@ -263,7 +263,7 @@ export function fromEffectWatch(rows, src) {
   for (const r of rows) if (r.project === src.project && r.id) last.set(r.id, r);
   const out = [];
   for (const r of last.values()) {
-    if (!/^(harmful|dead)$/.test(r.verdict)) continue;
+    if (!/^(harmful|dead|away-from-target|fading|below-threshold)$/.test(r.verdict)) continue;
     out.push({
       source: src.label || 'effect-watch', kind: 'effect-watch', where: r.id, what: clip(r.class, 120),
       recorded: String(r.ts).slice(0, 10), due: new Date(Date.parse(r.ts) + 7 * DAY).toISOString().slice(0, 10),
@@ -275,7 +275,7 @@ export function fromEffectWatch(rows, src) {
 
 // ------------------------------------------------------------------ collect
 
-export function collect({ project, now = Date.now(), config = null }) {
+export function collect({ project, now = Date.now(), config = null, firstRun = false }) {
   const cfgPath = path.join(project, '.claude', 'chat-audit.config.json');
   let cfg = config;
   if (!cfg) { try { cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8')); } catch { cfg = {}; } }
@@ -290,6 +290,11 @@ export function collect({ project, now = Date.now(), config = null }) {
       const p = expandPath(src.path || src.glob || src.dir, project);
       switch (src.kind) {
         case 'ledger':
+          if (firstRun && !src.path && !fs.existsSync(path.join(project, '.claude/state/chat-audit/ledger.jsonl'))) {
+            src.label = 'first run (no ledger)';
+            got = [];
+            break;
+          }
           got = fromLedger(readJsonl(expandPath(src.path || '.claude/state/chat-audit/ledger.jsonl', project)), src); break;
         case 'md-section':
           for (const f of src.glob ? globFiles(p) : [p]) got.push(...fromMarkdown(f, src, now)); break;
@@ -338,10 +343,10 @@ function render({ items, counts, errors }, limit) {
 async function main() {
   const { values } = parseArgs({ options: {
     project: { type: 'string', default: process.cwd() }, now: { type: 'string' }, json: { type: 'boolean' },
-    out: { type: 'string' }, limit: { type: 'string', default: '12' },
+    'first-run': { type: 'boolean' }, out: { type: 'string' }, limit: { type: 'string', default: '12' },
   } });
   const now = values.now ? Date.parse(values.now) : Date.now();
-  const res = collect({ project: path.resolve(values.project), now });
+  const res = collect({ project: path.resolve(values.project), now, firstRun: values['first-run'] });
   if (values.out) fs.writeFileSync(values.out, JSON.stringify(res, null, 1));
   process.stdout.write((values.json ? JSON.stringify(res, null, 1) : render(res, Number(values.limit))) + '\n');
   if (res.errors.length) process.exit(1);

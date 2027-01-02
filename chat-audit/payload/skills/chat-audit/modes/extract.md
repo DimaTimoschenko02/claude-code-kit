@@ -5,32 +5,28 @@ Turn the selected sessions into a slice small enough for agents to read whole.
 ## Run all three
 
 ```bash
-node .claude/skills/chat-audit/lib/extract.mjs --sessions <f1,f2,...> --out .claude/state/chat-audit/slice.json --summary
-node .claude/skills/chat-audit/lib/analyze.mjs --project <dir> [--days N] --json > .claude/state/chat-audit/freq.json
-node .claude/skills/chat-audit/lib/agents.mjs  --sessions <f1,f2,...> --json > .claude/state/chat-audit/agents.json
+node .claude/skills/chat-audit/lib/extract.mjs --project <dir> --sessions-file <run>/sessions.txt --out .claude/state/chat-audit/slice.json --summary
+node .claude/skills/chat-audit/lib/analyze.mjs --project <dir> --sessions-file <run>/sessions.txt --json > .claude/state/chat-audit/freq.json
+node .claude/skills/chat-audit/lib/agents.mjs  --project <dir> --sessions-file <run>/sessions.txt --json > .claude/state/chat-audit/agents.json
 ```
 
 When the project's `.claude/chat-audit.config.json` lists `extractors`, run each one too, into the run folder, as its
 header says: they hold the lens only that project has (a task's path from card to prod), and a finding about it is
 unmeasurable without them.
 
-`agents.mjs` runs by default alongside the other two — it is cheap (pure Node, no agents dispatched) and the
-main thread cannot see this material any other way: a `Task` call in the slice shows a description and a
-duration, nothing about what happened inside. Skip it only when the selected sessions spawned no subagents
-(check `agents` in `freq.json` first — zero agent calls means nothing under `subagents/` either).
-
-They see different things and you need all three:
+Use the same event window for each project extractor and verify it in the output. Compare the extension's
+actual IDs with the manifest before combining counts. Report additional or omitted evidence separately.
+Missing spawn records do not rule out child logs.
 
 - **`extract.mjs`** — per session: user turns with timestamps and uuids (the anchors), turns flagged as
   corrections, interruptions, compactions, tool errors, agent spawns, skill invocations, hook firings,
   long turns, files touched, repeated commands.
   Codex rollouts slice into the same shape (`source: "codex"`). Each slice says who started it (`launchedBy`,
-  `launch`); in an agent-launched session the opening brief — and every prompt of a headless run — sits in
-  `agentPrompts`, not `userTurns`, so it never reads as the user's words or corrections.
-- **`analyze.mjs`** — across all sessions: tool and binary frequencies, commands repeated 3+ times, retries
+  `launch`); keep the initial brief in `agentPrompts` and verify attribution of later human turns.
+- **`analyze.mjs`** — across Claude sessions: tool and binary frequencies, commands repeated 3+ times, retries
   (same command within 3 steps), code written inline from scratch, failures, files re-read across sessions,
   guardrail blocks and classifier denials.
-- **`agents.mjs`** — inside every subagent the selected sessions spawned: duration, tool calls, tool errors by
+- **`agents.mjs`** — available Claude child logs for the full selected sessions: duration, tool calls, tool errors by
   class, the longest silent gap and where it fell, watchdog stalls, and user interruptions. Error classes: the
   command's own failure (exit code, command not found, not found, glob no match); a hook block, named by its hook
   (`<name> (mod)` for a mod's guard, `unnamed` when a hook denies through JSON alone); Claude Code's own refusals
@@ -42,22 +38,16 @@ They see different things and you need all three:
 
 ## What each signal means
 
-Read the slice for these before dispatching agents — several findings fall out of the numbers alone:
+Check `coverage` by client, version and launcher. Compare selected, read, usable, excluded and in-progress
+cases. Use known denominators for usage. An unavailable metric is unknown. Claude-only tables and Codex
+observations must stay separate. Distinguish requested calls, confirmed responses, activity and costs of
+linked children. Never add the same child twice. Locate actions on `modelTrace`; unknown settings stay unknown.
 
-| Signal | Reads as |
-|---|---|
-| `correctionHints` | user turns that LOOK like push-back (regex, ~43% recall measured) — a starting list, not a count; the real corrections come from an agent reading `--pairs` |
-| `interruptions` | the user stopped the agent mid-flight; it was going somewhere they didn't want |
-| repeated commands (3+) | a script that was never written |
-| `inlineCode` with `candidate: true` | the same program rewritten from memory more than once — a tool waiting to exist |
-| `retries` | the command didn't work the first time; either a gap in knowledge or a flaky path |
-| files re-read across sessions | knowledge that should live in memory or instructions, being re-fetched instead |
-| hook blocks on legitimate work | a guardrail that is too broad |
-| `skillsActive` vs recon inventory | skills that exist and never fire |
-| long turns + compactions | where context ran out; often where quality dropped |
-| agent `errClasses` dominated by one class | a systemic gap (e.g. mostly `hook block`) rather than one-off flakiness |
-| agent `maxGapSec` in the minutes | the agent stalled or waited on something silently — check `gapAt` against the tool call before it |
-| agent `inherited: true` at volume | agents dispatched without an explicit model, burning the main session's model unnecessarily |
+Use interruptions, repeated commands, gaps, tool failures, compactions, inherited models, file opens and
+skill loads to **sample** a request. Check the next action, actual output and independent evidence. A retry
+after new input or a successful alternative can be appropriate. A session span does not measure active work.
+Use explicit wait and completion events, and leave unexplained intervals unassigned. Record the event cutoff
+when analyzing part of a long session. Whole-session counters are context only in that case.
 
 ## Anchors
 

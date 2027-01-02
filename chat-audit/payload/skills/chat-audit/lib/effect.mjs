@@ -210,7 +210,8 @@ export function metricWindow(name, calls, compacts, from, to) {
 export function metricVerdict(sig, ts, before, after, now = Date.now()) {
   const m = METRICS[metricName(sig.src)];
   if (!before || before.value == null) return 'unmeasurable';   // no baseline frozen and its transcripts are gone
-  if (!after || after.n < m.min || after.value == null) return 'unclear-window';
+  if (!['up', 'down'].includes(sig.want)) return 'unmeasurable';
+  if (before.n == null || before.n < m.min || !after || after.n < m.min || after.value == null) return 'unclear-window';
   const by = Number(sig.by) > 0 ? Number(sig.by) : 0.1, up = sig.want === 'up';
   const b = before.value, a = after.value;
   const move = b ? (a - b) / b : a > 0 ? Infinity : 0;    // relative; from zero any rise is a full move
@@ -341,7 +342,7 @@ export function scanTranscripts(project, emit, { scope = 'subtree', since = 0 } 
         }
         c.forEach((b, i) => {
           if (b?.type === 'text' && main && !o.isSidechain) {
-            const k = `${o.message.id}|${i}|${b.text.slice(0, 40)}`;
+            const k = `${o.message.id}|${i}|${(b.text || '').slice(0, 40)}`;
             if (seenText.has(k)) return;
             seenText.add(k);
             if (!seenReply.has(o.message.id)) { seenReply.add(o.message.id); emit({ type: 'reply', t, s }); }
@@ -396,9 +397,10 @@ export function scanTranscripts(project, emit, { scope = 'subtree', since = 0 } 
 }
 
 /** Hook-log lines, project and global, test runs dropped. */
-export function readHookLog(project) {
+export function readHookLog(project, scope = 'subtree', sessions = new Set()) {
   const out = [];
-  for (const dir of [path.join(project, '.claude/state/hooks'), path.join(os.homedir(), '.claude/state/hooks')]) {
+  const local = path.resolve(project, '.claude/state/hooks');
+  for (const dir of new Set([local, path.join(os.homedir(), '.claude/state/hooks')])) {
     let files;
     try { files = fs.readdirSync(dir).filter((f) => f.endsWith('.jsonl')); } catch { continue; }
     for (const f of files) {
@@ -406,6 +408,7 @@ export function readHookLog(project) {
         if (!l) continue;
         try {
           const o = JSON.parse(l);
+          if (scope !== 'all' && dir !== local && !sessions.has(o.session)) continue;
           if (!o.test) out.push({ type: 'hooklog', t: Date.parse(o.ts), s: o.session, hook: o.hook, text: `${o.decision} ${o.reason || ''} ${o.target || ''}` });
         } catch { /* skip */ }
       }
@@ -476,21 +479,24 @@ function baseVerdict(change, before, after, hookLogStart, now) {
   // silent through a full window since is just as dead.
   if (src.startsWith('hooklog:') && !after.occasions) {
     const from = Math.max(changeTime(change), hookLogStart ?? Infinity);
-    return now - from >= WINDOW ? 'dead' : 'unclear-window';
+    return now - from >= WINDOW ? 'untested' : 'unclear-window';
   }
   // Liveness (rows from git): it runs at all — a load, a call, a log line; `fires` also wants a decision.
   if (want === 'alive' || want === 'fires') {
     if (after.hits) return 'alive';
     if (change.launcher) return 'external';   // runs where no transcript can name it: unseen, not dead
     if (want === 'fires') return 'untested';   // has log lines, never denied, blocked, deferred or injected
-    return now - changeTime(change) >= WINDOW ? 'dead' : 'unclear-window';
+    return now - changeTime(change) >= WINDOW ? 'untested' : 'unclear-window';
   }
-  if (after.occasions < MIN_AFTER) return 'unclear-window';
+  if (src.startsWith('deny:') || src === 'skill') return after.hits ? 'alive' : 'untested';
+  if (!['zero', 'up', 'down', 'present', 'same'].includes(want)) return 'unmeasurable';
+  if (before?.occasions < MIN_AFTER || !Number.isFinite(before?.occasions) || after.occasions < MIN_AFTER) return 'unclear-window';
   const rb = rate(before), ra = rate(after);
-  if (src.startsWith('deny:')) return after.hits ? 'works' : 'untested';
-  if (src === 'skill') {
-    if (after.hits <= 1 || ra < 0.1) return 'dead';
-    return ra >= 0.5 ? 'works' : 'no-effect';
+  if (want === 'same') return Math.abs(ra - rb) <= Math.abs(rb) * (Number(sig.by) || 0.1) ? 'stable' : 'changed';
+  if (Number(sig.by) > 0 && ['down', 'up'].includes(want)) {
+    if (!rb) return ra ? 'changed' : 'untested';
+    const move = (ra / rb - 1) * (want === 'down' ? -1 : 1);
+    return move >= sig.by ? 'works' : move <= -sig.by ? 'harmful' : 'no-effect';
   }
   if (want === 'present') return ra >= 0.5 && ra > rb ? 'works' : 'no-effect';
   if (want === 'up') {
@@ -766,7 +772,8 @@ export function withRechecks(ledger, rows) {
   return rows.map((row) => {
     const rc = row && latest.get(row.id);
     if (!rc) return row;
-    return { ...row, measured: { verdict: row.verdict, before: row.before, after: row.after }, verdict: rc.verdict,
+    if (row.verdict === 'error') return { ...row, historicalRecheck: rc.verdict };
+    return { ...row, evidence: 'recheck', measured: { verdict: row.verdict, before: row.before, after: row.after }, verdict: rc.verdict,
       recorded: `rechecked ${String(rc.ts || '').slice(0, 10)}`, action: rc.action || '—', note: rc.measured || row.note };
   });
 }
@@ -777,14 +784,25 @@ function measureMetric(ch, signal, sp, ts, now) {
   const hand = ch.baseline?.[name] ?? ch.baseline?.[String(signal.src).replace(/^metric:/, '')];
   const before = Number.isFinite(hand) ? { value: hand, n: ch.baseline.n ?? null }
     : metricWindow(name, sp.calls, sp.compacts, ts - WINDOW, ts);
-  const after = metricWindow(name, sp.calls, sp.compacts, ts, now + 1);
-  after.last = metricWindow(name, sp.calls, sp.compacts, ts + (2 * (now - ts)) / 3, now + 1);
+  const start = Math.max(ts, now + 1 - WINDOW);
+  const after = metricWindow(name, sp.calls, sp.compacts, start, now + 1);
+  after.last = metricWindow(name, sp.calls, sp.compacts, start + (2 * (now - start)) / 3, now + 1);
   return { signal: signal.src, metric: name, before, after, verdict: metricVerdict(signal, ts, before, after, now) };
 }
 
 // With `errors` (a Map) one bad line (unknown metric, broken regex) is recorded there under its id and measured as
 // null: the transcripts are scanned once for everyone. Without it the first bad line throws, as the CLI wants.
 function measureGroup(project, changes, now, scope, errors = null) {
+  // A counted extra has its own denominator and baseline. Never borrow those of the main signal.
+  const children = new Map();
+  const expanded = changes.flatMap(ch => {
+    const extras = (ch.signals_extra || []).map((s, i) => ({
+      ...ch, signal: s, occasion: s.occasion ?? null, signals_extra: [],
+      baseline: ch.baseline?.extras?.[i] ?? (String(s.src).startsWith('metric:') ? ch.baseline : null),
+    }));
+    children.set(ch, extras);
+    return [ch, ...extras];
+  });
   const specs = [];
   const bad = new Set();
   const guard = (ch, fn) => {
@@ -793,12 +811,11 @@ function measureGroup(project, changes, now, scope, errors = null) {
       errors.set(ch.id, error.message); bad.add(ch); return null;
     }
   };
-  for (const ch of changes) {
+  for (const ch of expanded) {
     if (!ch.signal) continue;
     guard(ch, () => {
       const sig = compile(ch.signal);
       if (sig.kind === 'metric') {
-        (ch.signals_extra || []).forEach((x) => metricName(x.src));   // a typo in an extra fails loudly too
         specs.push({ ch, sig, calls: [], compacts: [] });
         return;
       }
@@ -807,7 +824,9 @@ function measureGroup(project, changes, now, scope, errors = null) {
       specs.push({ ch, sig, occ, perSession: sig.kind === 'skill' || occ.kind === 'sessions', hits: [], occs: [] });
     });
   }
+  const sessions = new Set();
   const feed = (ev) => {
+    if (ev.type === 'session' && ev.s) sessions.add(ev.s);
     for (const sp of specs) {
       if (sp.sig.kind === 'metric') {
         if (ev.type === 'call') sp.calls.push(ev);
@@ -822,20 +841,28 @@ function measureGroup(project, changes, now, scope, errors = null) {
   if (specs.length) {
     const since = Math.min(...specs.map((sp) => changeTime(sp.ch))) - WINDOW;
     scanTranscripts(project, feed, { scope, since });
-    const log = readHookLog(project);
+    const log = readHookLog(project, scope, sessions);
     log.forEach(feed);
     hookLogStart = log.reduce((m, e) => (m === null || e.t < m ? e.t : m), null);
   }
-  return changes.map((ch) => (bad.has(ch) ? null : guard(ch, () => measureOne(ch)))); 
+  return changes.map(ch => {
+    const group = [ch, ...children.get(ch)];
+    if (group.some(x => bad.has(x))) return null;
+    return guard(ch, () => {
+      const [main, ...extra] = group.map(x => measureOne(x, now));
+      return { ...main, extra: extra.map(({ signal, metric, before, after, verdict }) => ({ signal, metric, before, after, verdict })),
+        coverage: 'Claude transcripts and scoped hook logs', evidence: 'signal' };
+    });
+  });
 
-  function measureOne(ch) {
+  function measureOne(ch, now) {
     const sp = specs.find((x) => x.ch === ch);
     const ts = changeTime(ch);
     let before = null, after = null;
     if (sp && sp.sig.kind === 'metric') {
-      const [main, ...extra] = [ch.signal, ...(ch.signals_extra || [])].map((s) => measureMetric(ch, s, sp, ts, now));
+      const main = measureMetric(ch, ch.signal, sp, ts, now);
       return { id: ch.id, source: ch.source || 'ledger', scope: ch.scope || null, ts: ch.ts, kind: ch.kind, class: ch.class,
-        lens: ch.lens ?? null, ...main, extra, recorded: ch.verdict || null, action: ACTION[main.verdict] };
+        lens: ch.lens ?? null, ...main, recorded: ch.verdict || null, action: ACTION[main.verdict] };
     }
     if (sp) {
       // The author's smoke tests and live checks sit right around the change: for actions (tool calls, guard fires)
@@ -847,8 +874,9 @@ function measureGroup(project, changes, now, scope, errors = null) {
       }
       const b = ch.baseline && Number.isFinite(ch.baseline.hits) ? ch.baseline : count(sp.hits, sp.occs, sp.perSession, ts - WINDOW, ts);
       before = { hits: b.hits, occasions: b.occasions };
-      after = count(sp.hits, sp.occs, sp.perSession, ts, now + 1);
-      after.last = count(sp.hits, sp.occs, sp.perSession, ts + (2 * (now - ts)) / 3, now + 1);   // last third, for decaying
+      const start = Math.max(ts, now + 1 - WINDOW);
+      after = count(sp.hits, sp.occs, sp.perSession, start, now + 1);
+      after.last = count(sp.hits, sp.occs, sp.perSession, start + (2 * (now - start)) / 3, now + 1);   // last third, for decaying
     }
     const v = sp ? verdict(ch, before, after, hookLogStart, now) : 'unmeasurable';
     return {
@@ -876,6 +904,15 @@ export function fmt(w, src = '') {
   return w.n == null ? `${shown} (by hand)` : `${shown} (n=${w.n})`;
 }
 
+// Legacy arithmetic labels stay available to callers of measure(). Public reports distinguish them from outcomes.
+export function reportSignal(row) {
+  if (!row || row.evidence === 'recheck' || row.verdict === 'error') return row;
+  const trend = { works: 'toward-target', harmful: 'away-from-target', 'no-effect': 'below-threshold',
+    decaying: 'fading', dead: 'unobserved' }[row.verdict];
+  return { ...row, verdict: trend || row.verdict, action: trend ? 'verify eligible cases and outcomes' : row.action,
+    ...(row.extra ? { extra: row.extra.map(reportSignal) } : {}) };
+}
+
 function main() {
   const project = path.resolve(arg('project', process.cwd()));
   const ledger = path.resolve(arg('ledger', path.join(project, '.claude/state/chat-audit/ledger.jsonl')));
@@ -891,8 +928,9 @@ function main() {
       const at = new Date().toISOString().slice(0, 10);
       // A metric baseline is keyed by metric name, like a token audit's hand-taken one; extras too.
       r.baseline = m.metric
-        ? Object.fromEntries([['days', 7], ['at', at], ['n', m.before.n], ...[m, ...m.extra].map((x) => [x.metric, x.before.value])])
+        ? Object.fromEntries([['days', 7], ['at', at], ['n', m.before.n], ...[m, ...m.extra].filter(x => x.metric).map((x) => [x.metric, x.before.value])])
         : { days: 7, hits: m.before.hits, occasions: m.before.occasions, at };
+      if (m.extra?.length) r.baseline.extras = m.extra.map(x => x.metric ? { [x.metric]: x.before.value, n: x.before.n } : x.before);
     }
     rewriteLines(ledger, new Map(want.map((r) => [r.id, r])));
     // The owner reads the verdict message by this name (effect-watch → Telegram): English `class` is not for him.
@@ -903,8 +941,10 @@ function main() {
   }
   const days = Number(arg('days', GIT_DAYS));
   const errors = new Map(), stats = {};
-  const res = measure({ project, ledger, ids, now, git: !process.argv.includes('--no-git'), days, errors, stats });
+  const res = measure({ project, ledger, ids, now, git: !process.argv.includes('--no-git'), days, errors, stats }).map(reportSignal);
   if (process.argv.includes('--json')) { console.log(JSON.stringify(res, null, 2)); return; }
+  console.log('Coverage: Claude transcripts and scoped hook logs. Signals need outcome checks. Codex usage is in the slice.');
+  for (const r of res) for (const x of r.extra || []) console.log(`${r.id} extra ${x.signal}: ${fmt(x.before, x.signal)} -> ${fmt(x.after, x.signal)} (${x.verdict})`);
   const table = (head, rows) => {
     const w = head.map((h, i) => Math.max(h.length, ...rows.map((r) => String(r[i]).length)));
     const line = (r) => r.map((c, i) => String(c).padEnd(w[i])).join('  ').trimEnd();
