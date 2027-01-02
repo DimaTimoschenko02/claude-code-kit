@@ -3,7 +3,11 @@
 // protection, takes this file for a leak. Run: node --test chat-audit/test/*.test.mjs
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { scrub, findSecrets, scrubHead, scrubTail } from '../payload/skills/chat-audit/lib/scrub.mjs';
+import fs from 'node:fs';
+import path from 'node:path';
+import os from 'node:os';
+import { extractAny } from '../payload/skills/chat-audit/lib/extract.mjs';
+import { scrub, findSecrets, scrubHead, scrubTail, scrubDeep } from '../payload/skills/chat-audit/lib/scrub.mjs';
 
 const body = (n) => 'Ab3x'.repeat(Math.ceil(n / 4)).slice(0, n);
 
@@ -177,4 +181,46 @@ test('every secret-looking value under every secret key is masked, in any separa
     if (leaks(text, v)) leaked.push(text);
   }
   assert.deepEqual(leaked.slice(0, 5), [], `${leaked.length} leaks`);
+});
+
+test('redact a personal MCP path before cutting excerpts and flag it at export', () => {
+  const id = 'A_-0' + body(28), url = 'https://service.test/mcp/' + id;
+  for (const s of [url, '[open](' + url + '?via=test)', JSON.stringify({ url }),
+    JSON.stringify({ url }).replaceAll('/', '\\/'), encodeURIComponent(url), '/MCP/' + id + '/extra']) {
+    assert.deepEqual(findSecrets(s).map(h => h.rule), ['mcp-personal-link']);
+    assert.equal(scrub(s), s.replace(id, '[REDACTED]'));
+    assert.equal(findSecrets(scrub(s)).length, 0);
+    assert.ok(!scrubHead(s, s.indexOf(id) + 8).includes(id.slice(0, 8)));
+    assert.ok(!scrubTail(s, s.length - s.indexOf(id) - 8).includes(id.slice(-8)));
+  }
+  assert.ok(!JSON.stringify(scrubDeep({ [url]: [url] })).includes(id));
+  for (const publicUrl of ['https://service.test/mcp', '/mcp/', '/mcp/tools', '/mcp/health', '/mcp/$MCP_LINK']) {
+    assert.equal(scrub(publicUrl), publicUrl);
+    assert.deepEqual(findSecrets(publicUrl), []);
+  }
+});
+
+test('both transcript formats drop the MCP credential from the complete slice', t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'audit-path-'));
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }));
+  const id = body(32), url = 'https://service.test/mcp/' + id;
+  const timestamp = '2026-12-01T01:00:00Z';
+  for (const [source, rows] of Object.entries({
+    claude: [
+      { type: 'ai-title', aiTitle: url },
+      { type: 'user', message: { role: 'user', content: url } },
+      { type: 'assistant', message: { content: [{ type: 'tool_use', id: 'tool', name: 'Bash', input: { command: url } }] } },
+    ],
+    codex: [
+      { type: 'session_meta', payload: { id: 'audit-mcp', cwd: dir, originator: 'codex_cli_rs' } },
+      { type: 'event_msg', payload: { type: 'item_completed', item: { type: 'UserMessage', content: [{ type: 'text', text: url }] } } },
+    ],
+  })) {
+    const file = path.join(dir, source + '.jsonl');
+    fs.writeFileSync(file, rows.map(row => JSON.stringify({ ...row, timestamp })).join('\n'));
+    const slice = extractAny(file);
+    assert.equal(slice.source, source);
+    assert.ok([...slice.userTurns, ...slice.agentPrompts].some(e => e.text.includes('/mcp/[REDACTED]')));
+    assert.ok(!JSON.stringify(slice).includes(id));
+  }
 });

@@ -193,6 +193,8 @@ The frequency and drift analysis is a generalized port of three tools built for 
   1872 sessions of one machine's projects). `codex-log.mjs` is now the one place that lists Codex logs and reads their
   bytes: packed and unpacked copies are one session, a cut log is reported and skipped, a Node without zstd stops the run
   with the version it needs. `bytes` of a packed session is its unpacked size.
+- **1.19.1** (2027-01-02) — Mask personal MCP paths in excerpts, titles and command summaries.
+  The export scanner detects the same paths in text, Markdown, escaped JSON and nested URLs.
 - **1.19.0** (2027-01-02) — Six outcome questions, a dated method review (`lib/method.mjs`) and explicit
   coverage by client. Report proxy trends separately from verified outcomes. Preserve historical lens names.
   Validate full session identities and distinguish nested threads, tool requests, observations and unknowns.

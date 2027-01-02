@@ -112,7 +112,15 @@ const SECRET_KEY = `[\\w.-]{0,64}?(?:${KEY_NAMES})[\\w.-]{0,64}`;
 // After `=`/`:` either a quoted value (may hold spaces and `)`) or a bare run.
 const QUOTED = `(?<q>["'\`])(?<v>[^"'\`\\n]{3,200}?)\\k<q>`;
 
+// Personal MCP endpoints carry a credential in a path segment, also in escaped JSON or a nested URL.
+// Match only the segment so the service address remains usable as evidence.
+const mcpPath = /(?<=(?:\/|%2f)mcp(?:\\{0,3}\/|%2f))[\w-]{16,}/gid;
+
+// Use before a command summary drops its path prefix.
+export const scrubMcpPath = text => text.replace(mcpPath, '[REDACTED]');
+
 export const DETECTORS = [
+  { name: 'mcp-personal-link', re: mcpPath },
   // Whole-token provider shapes — the match itself is the value.
   { name: 'private-key', re: /-----BEGIN [A-Z ]*PRIVATE KEY(?: BLOCK)?-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY(?: BLOCK)?-----|$)/gd },
   // A PEM block in base64 (kubeconfig `client-key-data`, k8s Secrets): base64 of «-----BEGIN». Certificates go too.
@@ -338,9 +346,7 @@ export function scrubDeep(value) {
   if (typeof value === 'string') return scrub(value);
   if (Array.isArray(value)) return value.map(scrubDeep);
   if (value && typeof value === 'object') {
-    const out = {};
-    for (const [k, v] of Object.entries(value)) out[k] = scrubDeep(v);
-    return out;
+    return Object.fromEntries(Object.entries(value).map(([k, v]) => [scrubMcpPath(k), scrubDeep(v)]));
   }
   return value;
 }

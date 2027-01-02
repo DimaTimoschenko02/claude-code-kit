@@ -27,7 +27,7 @@ import fs from 'node:fs';
 import { realpathSync } from 'node:fs';
 import { pathToFileURL } from 'node:url';
 import path from 'node:path';
-import { scrub, scrubHead, scrubTail } from './scrub.mjs';
+import { scrub, scrubHead, scrubTail, scrubMcpPath } from './scrub.mjs';
 import { codexTitles, eventWindow, linesOf, selectSessions, selectionFromArgs, writeSessionsFile } from './discover.mjs';
 import { isCodexLog, logBytes, logName } from './codex-log.mjs';
 import { claudeFactsCollector, claudeLaunch, codexLaunch, promptText } from './origin.mjs';
@@ -68,7 +68,7 @@ function textOf(msg) {
 
 /** Collapse a shell command to its shape, so repeats group together. */
 function normalizeCmd(cmd) {
-  return cmd
+  return scrubMcpPath(cmd)
     .replace(/\s+/g, ' ')
     .replace(/(['"])(?:\\.|(?!\1)[^\\])*\1/g, '"…"')  // string literals
     .replace(/\/[\w./-]{4,}/g, '/PATH')               // paths
@@ -79,7 +79,7 @@ function normalizeCmd(cmd) {
 
 const bump = (map, key, by = 1) => map.set(key, (map.get(key) || 0) + by);
 const topN = (map, n) => [...map.entries()].sort((a, b) => b[1] - a[1]).slice(0, n)
-  .map(([k, v]) => ({ key: k, count: v }));
+  .map(([k, v]) => ({ key: scrub(k), count: v }));
 
 export function extractSession(file, opts = {}) {
   const { maxTurnChars = 1200, pairChars = 0 } = opts;
@@ -166,7 +166,7 @@ export function extractSession(file, opts = {}) {
         if (b.name === 'Bash' && typeof inp.command === 'string') {
           const cmd = inp.command;
           bump(out.bashShapes, normalizeCmd(cmd));
-          bump(out.bashHeads, cmd.trim().split(/\s+/)[0].replace(/^.*\//, ''));
+          bump(out.bashHeads, scrubMcpPath(cmd.trim().split(/\s+/)[0]).replace(/^.*\//, ''));
           brief = scrubHead(cmd, 200);
         } else if (['Write', 'Edit', 'NotebookEdit'].includes(b.name) && inp.file_path) {
           bump(out.filesTouched, String(inp.file_path));
@@ -238,7 +238,7 @@ export function extractSession(file, opts = {}) {
   const launch = claudeLaunch(launchFacts.facts);
   return {
     session: out.session, file: out.file, source: 'claude', launchedBy: launch.by, launch: launch.how,
-    title: out.title, branch: out.branch,
+    title: scrub(out.title), branch: out.branch,
     cwd: out.cwd, cliVersion: out.version, models: [...out.models], modelTrace: trace.segments, usage: trace.usage,
     started: out.started, ended: out.ended,
     malformed,
@@ -361,7 +361,7 @@ export function extractCodexSession(file, opts = {}) {
       bump(out.toolCounts, 'Bash');
       const cmd = Array.isArray(item.command) ? item.command.at(-1) : String(item.command || '');
       bump(out.bashShapes, normalizeCmd(cmd));
-      bump(out.bashHeads, cmd.trim().split(/\s+/)[0].replace(/^.*\//, ''));
+      bump(out.bashHeads, scrubMcpPath(cmd.trim().split(/\s+/)[0]).replace(/^.*\//, ''));
       if (item.exit_code) out.errors.push({ ts: o.timestamp, tool: 'Bash', call: scrubHead(cmd, 200), error: scrubHead(String(item.aggregated_output || '').trim(), 300) });
     } else if (item.type === 'FileChange') {
       bump(out.toolCounts, 'Edit');
